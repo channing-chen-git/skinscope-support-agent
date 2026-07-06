@@ -1,0 +1,11 @@
+﻿[project]
+name = "skinscope-support-agent"
+version = "0.1.0"
+description = "A local customer-service Agent with intent routing, lightweight RAG, guardrails and trace observability."
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+web = ["fastapi", "uvicorn", "pydantic"]
+llm = ["openai", "requests"]
+dev = ["pytest>=8.0"]

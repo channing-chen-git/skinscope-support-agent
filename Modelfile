@@ -1,0 +1,2 @@
+FROM ./models/Qwen3.5-2B-Q4_K_M.gguf
+PARAMETER num_ctx 8192

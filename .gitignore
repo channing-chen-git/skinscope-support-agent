@@ -1,0 +1,35 @@
+# 环境变量（含密钥）
+.env
+.env.*
+!.env.example
+
+# 数据目录
+data/
+*.db
+*.sqlite3
+
+# 生成文件
+*.csv
+*.log
+dialogue_analysis_*
+logs/
+runs/
+__pycache__/
+*.py[cod]
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# 系统
+.DS_Store
+Thumbs.db

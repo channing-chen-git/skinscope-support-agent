@@ -1,0 +1,21 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Compile core agent modules
+        run: |
+          python -m py_compile agents/knowledge_retriever.py agents/response_guard.py agents/agent_trace.py agents/base_agent.py agents/router.py service.py tools/eval_agent_pipeline.py tools/eval_retrieval.py
+      - name: Offline retrieval eval
+        run: python tools/eval_retrieval.py
+      - name: Offline pipeline eval
+        run: python tools/eval_agent_pipeline.py
