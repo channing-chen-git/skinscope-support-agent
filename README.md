@@ -4,7 +4,7 @@
 
 ## 项目定位
 
-这是一个 **多意图路由 + 专家 Agent + 轻量 RAG + ResponseGuard + AgentTrace** 的客服 Agent 项目，适合投递 AI Agent、LLM 应用、RAG 客服、AI 业务支持相关岗位。
+这是一个 **多意图路由 + 专家 Agent + 轻量 RAG + ResponseGuard + AgentTrace** 的客服 Agent 项目。
 
 ## 核心能力
 
@@ -63,15 +63,6 @@ python tools/eval_agent_pipeline.py
 - 真实用户对话数据
 
 本仓库已提供 `.gitignore`，用于过滤本地运行文件、缓存文件和敏感配置。
-
-## 简历写法
-
-**SkinScope 本地化智能客服 Agent**  
-技术栈：`FastAPI`, `Ollama/Qwen`, `RAG`, `SQLite`
-
-- 设计多意图客服 Agent 系统，支持产品咨询、售后问题、默认接待和人工接管等不同链路，集成会话记忆、图像/语音入口和流式回复。
-- 构建轻量 RAG 检索层，将产品/售后/账号/报告 FAQ 切分为知识块，基于 BM25-like 检索返回 `source`、`score`、`confidence`，降低全量知识注入带来的上下文浪费。
-- 实现 ResponseGuard 与 Agent Trace，覆盖付款风险、医学越界、低置信度澄清、人工接管建议，并记录路由、检索、校验和耗时指标，支持离线评测和问题复盘。
 
 ## 诚实边界
 
