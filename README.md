@@ -53,16 +53,25 @@ python tools/eval_agent_pipeline.py
 
 ## 开源安全
 
-不要提交 `.env`、`data/`、`logs/`、`__pycache__/`、模型文件和真实用户对话数据。本仓库已经提供 `.gitignore`。
+请不要提交以下内容：
+
+- `.env`
+- `data/`
+- `logs/`
+- `__pycache__/`
+- 本地模型文件
+- 真实用户对话数据
+
+本仓库已提供 `.gitignore`，用于过滤本地运行文件、缓存文件和敏感配置。
 
 ## 简历写法
 
-```text
-SkinScope 本地化智能客服 Agent | FastAPI, Ollama/Qwen, RAG, SQLite
+**SkinScope 本地化智能客服 Agent**  
+技术栈：`FastAPI`, `Ollama/Qwen`, `RAG`, `SQLite`
+
 - 设计多意图客服 Agent 系统，支持产品咨询、售后问题、默认接待和人工接管等不同链路，集成会话记忆、图像/语音入口和流式回复。
-- 构建轻量 RAG 检索层，将产品/售后/账号/报告 FAQ 切分为知识块，基于 BM25-like 检索返回 source、score、confidence，降低全量知识注入带来的上下文浪费。
+- 构建轻量 RAG 检索层，将产品/售后/账号/报告 FAQ 切分为知识块，基于 BM25-like 检索返回 `source`、`score`、`confidence`，降低全量知识注入带来的上下文浪费。
 - 实现 ResponseGuard 与 Agent Trace，覆盖付款风险、医学越界、低置信度澄清、人工接管建议，并记录路由、检索、校验和耗时指标，支持离线评测和问题复盘。
-```
 
 ## 诚实边界
 
