@@ -31,6 +31,23 @@ User Message
 
 ## 运行
 
+### 本地虚拟环境
+
+使用 `venv`：
+
+```bash
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+```
+
+或者使用 Conda：
+
+```bash
+conda env create -f environment.yml
+conda activate skinscope-support-agent
+```
+
 复制配置模板：
 
 ```bash
@@ -42,6 +59,13 @@ copy .env.example .env
 ```bash
 pip install -r requirements.txt
 python main.py
+```
+
+Docker：
+
+```bash
+docker build -t skinscope-support-agent .
+docker run -p 8000:8000 --env-file .env skinscope-support-agent
 ```
 
 离线评测，不需要 LLM：
