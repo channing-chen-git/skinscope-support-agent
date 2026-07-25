@@ -18,6 +18,25 @@ load_dotenv()
 BASE_DIR = Path(__file__).parent
 
 
+def _default_runtime_dir() -> Path:
+    """Return a user-writable runtime directory for databases, logs and traces."""
+    if os.getenv("SKINSCOPE_RUNTIME_DIR"):
+        return Path(os.getenv("SKINSCOPE_RUNTIME_DIR")).expanduser()
+    if os.name == "nt" and os.getenv("LOCALAPPDATA"):
+        return Path(os.getenv("LOCALAPPDATA")) / "skinscope-support-agent"
+    return Path.home() / ".skinscope-support-agent"
+
+
+def _resolve_path(value: str) -> str:
+    path = Path(value).expanduser()
+    if path.is_absolute():
+        return str(path)
+    return str((BASE_DIR / path).resolve())
+
+
+RUNTIME_DIR = _default_runtime_dir()
+
+
 @dataclass
 class LLMConfig:
     """LLM 模型配置 - 使用 Qwen3.5 官方推荐参数"""
@@ -61,8 +80,8 @@ class VisionConfig:
 @dataclass
 class DatabaseConfig:
     """数据库配置"""
-    db_path: str = os.getenv("DB_PATH", str(BASE_DIR / "data" / "chat_history.db"))
-    chroma_path: str = os.getenv("CHROMA_PATH", str(BASE_DIR / "data" / "chroma_db"))
+    db_path: str = _resolve_path(os.getenv("DB_PATH", str(RUNTIME_DIR / "chat_history.db")))
+    chroma_path: str = _resolve_path(os.getenv("CHROMA_PATH", str(RUNTIME_DIR / "chroma_db")))
 
 
 @dataclass

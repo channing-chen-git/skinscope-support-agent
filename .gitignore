@@ -14,6 +14,7 @@ data/
 dialogue_analysis_*
 logs/
 runs/
+runtime/
 __pycache__/
 *.py[cod]
 

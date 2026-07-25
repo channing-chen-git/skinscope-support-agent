@@ -128,7 +128,7 @@ class BaseAgent(ABC):
         """
         if self.client is None:
             logger.error("OpenAI SDK is not installed; returning default reply.")
-            return self._get_default_reply(user_msg)
+            return self._apply_response_guard(user_msg, self._get_default_reply(user_msg))
 
         messages = self._build_messages(user_msg, context, image_desc)
 
@@ -164,19 +164,11 @@ class BaseAgent(ABC):
                 logger.warning(f"过滤后回复为空")
                 return self._get_default_reply(user_msg)
 
-            guarded = ResponseGuard.inspect(
-                user_msg=user_msg,
-                reply=self._safety_filter(reply),
-                intent=self.get_intent(),
-                retrieval_confidence=self._last_retrieval.get("confidence", 0.0),
-                retrieval_meta=self._last_retrieval,
-            )
-            self._last_guardrail = guarded.to_trace()
-            return guarded.reply
+            return self._apply_response_guard(user_msg, reply)
 
         except Exception as e:
             logger.error(f"LLM 调用失败: {e}")
-            return "抱歉，系统暂时无法回复，请稍后再试。"
+            return self._apply_response_guard(user_msg, self._get_default_reply(user_msg))
 
     def generate_stream(self, user_msg: str, context: str, image_desc: str = ""):
         """
@@ -316,6 +308,17 @@ class BaseAgent(ABC):
         if any(p in text for p in blocked_phrases):
             return "[安全提醒] 请通过官方渠道沟通，保护您的账户安全。"
         return text
+
+    def _apply_response_guard(self, user_msg: str, reply: str) -> str:
+        guarded = ResponseGuard.inspect(
+            user_msg=user_msg,
+            reply=self._safety_filter(reply),
+            intent=self.get_intent(),
+            retrieval_confidence=self._last_retrieval.get("confidence", 0.0),
+            retrieval_meta=self._last_retrieval,
+        )
+        self._last_guardrail = guarded.to_trace()
+        return guarded.reply
 
     def get_runtime_metadata(self) -> Dict:
         """Return retrieval and guardrail metadata for trace/evaluation."""

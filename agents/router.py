@@ -77,46 +77,9 @@ class IntentRouter:
 
     MANUAL_REPLY = "如需人工服务，请联系：龙工，微信号 88888888"
 
-    def detect(self, user_msg: str, context: str = "") -> str:
-        """检测用户意图"""
-        text_clean = re.sub(r'[^\w一-龥]', '', user_msg)
-
-        if any(kw in text_clean for kw in self.keyword_rules["manual"]["keywords"]):
-            return "manual"
-        if any(kw in text_clean for kw in self.keyword_rules["greeting"]["keywords"]):
-            return "greeting"
-        if any(kw in text_clean for kw in self.keyword_rules["price"]["keywords"]):
-            return "price"
-        if any(kw in text_clean for kw in self.keyword_rules["service"]["keywords"]):
-            return "service"
-        if any(kw in text_clean for kw in self.keyword_rules["product"]["keywords"]):
-            return "product"
-        if any(kw in text_clean for kw in self.keyword_rules["complaint"]["keywords"]):
-            return "complaint"
-
-        for intent in ["service", "product", "price", "complaint"]:
-            patterns = self.keyword_rules[intent].get("patterns", [])
-            for pattern in patterns:
-                if re.search(pattern, text_clean):
-                    return intent
-
-        return "default"
-
     def get_agent(self, intent: str) -> BaseAgent:
         """根据意图获取对应 Agent"""
         return self.agents.get(intent, self.agents["default"])
-
-    def route(self, user_msg: str, context: str = "") -> tuple:
-        """
-        路由：检测意图 → 选择 Agent
-
-        Returns:
-            tuple: (intent, agent)
-        """
-        intent = self.detect(user_msg, context)
-        agent = self.get_agent(intent)
-        logger.info(f"意图识别: {intent}")
-        return intent, agent
 
     def detect_verbose(self, user_msg: str, context: str = "") -> Dict:
         """检测用户意图，并返回可解释路由信息。"""

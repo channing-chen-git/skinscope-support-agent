@@ -21,6 +21,7 @@ python-dotenv==1.0.1
 loguru==0.7.2
 pydantic==2.5.3
 requests>=2.31.0
+httpx>=0.26.0
 numpy>=1.24.0
 
 # 企业微信（可选，不装则企微功能不可用）

@@ -58,6 +58,14 @@ conda activate skinscope-support-agent
 copy .env.example .env
 ```
 
+运行时文件默认写入用户本地目录，避免把数据库、trace 和日志提交进仓库。你也可以在 `.env` 中显式指定：
+
+```bash
+SKINSCOPE_RUNTIME_DIR=./runtime
+DB_PATH=./runtime/chat_history.db
+AGENT_TRACE_DIR=./runtime/agent_traces
+```
+
 安装依赖并启动：
 
 ```bash

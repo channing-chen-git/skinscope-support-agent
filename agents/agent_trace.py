@@ -6,14 +6,16 @@ returned by APIs, saved for debugging, or used in offline evaluation.
 """
 
 import json
+import os
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from config import RUNTIME_DIR, _resolve_path
 
-TRACE_DIR = Path(__file__).parent.parent / "logs" / "agent_traces"
+TRACE_DIR = Path(_resolve_path(os.getenv("AGENT_TRACE_DIR", str(Path(RUNTIME_DIR) / "agent_traces"))))
 
 
 @dataclass
