@@ -1,11 +1,19 @@
 ﻿[project]
 name = "skinscope-support-agent"
 version = "0.1.0"
-description = "A local customer-service Agent with intent routing, lightweight RAG, guardrails and trace observability."
+description = "A LangGraph-based local customer-service agent with intent routing, lightweight RAG, guardrails and trace observability."
 requires-python = ">=3.11"
-dependencies = []
+dependencies = [
+  "fastapi>=0.109",
+  "uvicorn>=0.27",
+  "pydantic>=2.5",
+  "openai>=1.12",
+  "requests>=2.31",
+  "langgraph>=0.2",
+  "langchain-core>=0.2",
+]
 
 [project.optional-dependencies]
 web = ["fastapi", "uvicorn", "pydantic"]
-llm = ["openai", "requests"]
+llm = ["openai", "requests", "langgraph", "langchain-core"]
 dev = ["pytest>=8.0"]

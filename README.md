@@ -4,11 +4,12 @@
 
 ## 项目定位
 
-这是一个 **多意图路由 + 专家 Agent + 轻量 RAG + ResponseGuard + AgentTrace** 的客服 Agent 项目。
+这是一个 **LangGraph 工作流 + 多意图路由 + 专家 Agent + 轻量 RAG + ResponseGuard + AgentTrace** 的客服 Agent 项目。
 
 ## 核心能力
 
 - 多意图路由：产品咨询、售后问题、价格/账号/报告问题、投诉和人工接管。
+- LangGraph 工作流：将 session 加载、意图识别、回复生成、人工接管策略、上下文持久化拆成显式节点。
 - 专家 Agent：ProductAgent、ServiceAgent、DefaultAgent。
 - 轻量 RAG：基于知识库 chunk 的 BM25-like 检索，返回 source、chunk_id、score、confidence。
 - ResponseGuard：付款风险、医学越界、来源泄露、低置信度澄清和人工接管建议。
@@ -20,14 +21,17 @@
 
 ```text
 User Message
-    -> IntentRouter / route_verbose
-    -> ProductAgent / ServiceAgent / DefaultAgent
-    -> KnowledgeRetriever
-    -> LLM Generation
-    -> ResponseGuard
-    -> AgentTrace
+    -> LangGraph: load_session
+    -> LangGraph: route_intent
+        -> manual_reply
+        -> generate_reply
+    -> LangGraph: apply_handoff_policy
+    -> LangGraph: persist_context
+    -> LangGraph: finalize
     -> API / Web / WeCom
 ```
+
+其中 `generate_reply` 节点内部会调用专家 Agent，完成知识检索、LLM 生成与 ResponseGuard 安全约束。
 
 ## 运行
 
@@ -90,4 +94,4 @@ python tools/eval_agent_pipeline.py
 
 ## 诚实边界
 
-当前是轻量 RAG，不是向量数据库；当前路由是规则优先，不是训练分类模型；当前 guardrail 是确定性规则，不是独立安全模型。这些设计保留了升级到 embedding retrieval、learned router 和 policy model 的接口空间。
+当前是轻量 RAG，不是向量数据库；当前路由是规则优先，不是训练分类模型；当前 guardrail 是确定性规则，不是独立安全模型。编排层已升级为 LangGraph，后续可以继续扩展失败重试、人工审批节点和更复杂的多分支状态流。

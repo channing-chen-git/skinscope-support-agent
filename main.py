@@ -13,6 +13,7 @@ from loguru import logger
 from config import config
 from api import router
 from api.admin_routes import router as admin_router
+from service import support_graph
 
 
 # ============ 企微消息处理 ============
@@ -85,6 +86,7 @@ async def startup():
     logger.info(f"服务地址: http://{config.server.host}:{config.server.port}")
     logger.info(f"LLM 模型: {config.llm.model_name}")
     logger.info(f"知识注入: 启用（全量注入 system prompt）")
+    logger.info(f"Agent 编排: {support_graph.runtime_info()['framework']}")
     logger.info(f"图像处理: {'启用' if config.vision.enabled else '禁用'}")
 
     # 检查语音识别

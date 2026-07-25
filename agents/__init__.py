@@ -11,6 +11,7 @@ from .base_agent import BaseAgent
 from .product_agent import ProductAgent
 from .service_agent import ServiceAgent
 from .default_agent import DefaultAgent
+from .langgraph_workflow import SkinScopeSupportGraph
 from .router import IntentRouter
 
 __all__ = [
@@ -18,5 +19,6 @@ __all__ = [
     "ProductAgent",
     "ServiceAgent",
     "DefaultAgent",
+    "SkinScopeSupportGraph",
     "IntentRouter",
 ]
