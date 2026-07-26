@@ -1,18 +1,19 @@
 ﻿"""
 Lightweight retrieval layer for SkinScope Agent.
 
-The project intentionally keeps dependencies small, so this module implements a
-BM25-like lexical retriever with only the Python standard library. It is enough
-for a compact product FAQ knowledge base and can later be swapped for FAISS or
-Chroma without changing BaseAgent.
+The project keeps a runnable local path, while exposing a production-oriented
+Milvus vector backend. Retrieval combines BM25-like lexical matching with either
+LocalVectorStore or Milvus vector search, then records score details in trace.
 """
 
 import math
+import os
 import re
+import hashlib
 from collections import Counter
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 try:
     from loguru import logger
@@ -23,6 +24,33 @@ except ImportError:
 
 
 KNOWLEDGE_DIR = Path(__file__).parent.parent / "knowledge"
+GENERIC_QUERY_TERMS = {
+    "怎么",
+    "怎么办",
+    "失败",
+    "设备",
+    "可以",
+    "哪些",
+    "多久",
+    "使用",
+    "连接",
+    "问题",
+    "处理",
+    "解决",
+}
+
+QUERY_EXPANSIONS = {
+    "wifi": ["wi-fi", "无线", "联网", "网络", "配网"],
+    "wi-fi": ["wifi", "无线", "联网", "网络", "配网"],
+    "连接": ["配网", "联网", "蓝牙", "网络"],
+    "配网": ["连接", "联网", "wifi", "网络"],
+    "报告": ["检测报告", "生成报告", "评分", "分析结果"],
+    "账号": ["登录", "验证码", "开通", "账户"],
+    "登录": ["账号", "验证码", "账户"],
+    "充电": ["续航", "电量", "充电时间"],
+    "人工": ["客服", "真人", "转人工"],
+    "投诉": ["人工", "差评", "赔偿", "退款"],
+}
 
 
 @dataclass
@@ -41,6 +69,7 @@ class RetrievedChunk:
     knowledge_type: str
     score: float
     text: str
+    score_details: Dict[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -50,6 +79,8 @@ class RetrievalResult:
     top_k: int
     confidence: float
     chunks: List[RetrievedChunk]
+    retrieval_mode: str = "hybrid"
+    vector_backend: str = "local"
 
     def to_prompt(self) -> str:
         parts = []
@@ -65,6 +96,10 @@ class RetrievalResult:
                 "source": c.source,
                 "knowledge_type": c.knowledge_type,
                 "score": round(c.score, 4),
+                "score_details": {
+                    key: round(value, 4)
+                    for key, value in c.score_details.items()
+                },
                 "preview": c.text[:180],
             }
             for c in self.chunks
@@ -73,6 +108,7 @@ class RetrievalResult:
 
 
 _index_cache: Dict[str, List[KnowledgeChunk]] = {}
+_milvus_ready = False
 
 
 def _tokenize(text: str) -> List[str]:
@@ -85,6 +121,16 @@ def _tokenize(text: str) -> List[str]:
         if re.match(r"[\u4e00-\u9fff]{2}", text[i:i + 2])
     ]
     return words + bigrams
+
+
+def _expand_query_tokens(query: str, tokens: List[str]) -> List[str]:
+    expanded = list(tokens)
+    lowered = query.lower()
+    for key, values in QUERY_EXPANSIONS.items():
+        if key in lowered or key in tokens:
+            for value in values:
+                expanded.extend(_tokenize(value))
+    return expanded
 
 
 def _type_dirs(knowledge_type: str) -> List[str]:
@@ -154,25 +200,154 @@ def build_index(knowledge_type: str = "all") -> List[KnowledgeChunk]:
     return chunks
 
 
-def retrieve_knowledge_detailed(query: str, knowledge_type: str = "all", top_k: int = 4) -> RetrievalResult:
-    chunks = build_index(knowledge_type)
-    if not chunks:
-        return RetrievalResult(query, knowledge_type, top_k, 0.0, [])
+class LocalVectorStore:
+    """Dependency-light vector-store adapter used by the RAG retriever."""
 
-    query_tokens = _tokenize(query)
-    if not query_tokens:
-        selected = [
-            RetrievedChunk(
-                chunk_id=chunk.chunk_id,
-                source=chunk.source,
-                knowledge_type=chunk.knowledge_type,
-                score=0.0,
-                text=chunk.text,
-            )
-            for chunk in chunks[:top_k]
+    def __init__(self, chunks: List[KnowledgeChunk]):
+        self.chunks = chunks
+        self.doc_freq = Counter()
+        for chunk in chunks:
+            self.doc_freq.update(set(chunk.tokens))
+
+    def search(self, query_tokens: List[str]) -> Dict[str, float]:
+        query_vector = self._weighted_vector(query_tokens)
+        if not query_vector:
+            return {}
+        scores = {}
+        for chunk in self.chunks:
+            score = self._cosine(query_vector, self._weighted_vector(chunk.tokens))
+            if score > 0:
+                scores[chunk.chunk_id] = score
+        return scores
+
+    def _weighted_vector(self, tokens: List[str]) -> Dict[str, float]:
+        tf = Counter(tokens)
+        total_docs = max(len(self.chunks), 1)
+        vector = {}
+        for token, count in tf.items():
+            idf = math.log(1 + total_docs / (1 + self.doc_freq.get(token, 0)))
+            vector[token] = (1 + math.log(count)) * idf
+        return vector
+
+    def _cosine(self, left: Dict[str, float], right: Dict[str, float]) -> float:
+        shared = set(left) & set(right)
+        if not shared:
+            return 0.0
+        dot = sum(left[token] * right[token] for token in shared)
+        left_norm = math.sqrt(sum(value * value for value in left.values()))
+        right_norm = math.sqrt(sum(value * value for value in right.values()))
+        if left_norm == 0 or right_norm == 0:
+            return 0.0
+        return dot / (left_norm * right_norm)
+
+
+def _embedding_dim() -> int:
+    return int(os.getenv("MILVUS_VECTOR_DIM", "256"))
+
+
+def _hash_embedding(tokens: List[str], dim: Optional[int] = None) -> List[float]:
+    """Create a deterministic dense vector for local/Milvus demos.
+
+    Production can replace this with bge/text2vec/OpenAI embeddings without
+    changing the retriever interface.
+    """
+    dim = dim or _embedding_dim()
+    vector = [0.0] * dim
+    for token, count in Counter(tokens).items():
+        digest = hashlib.md5(token.encode("utf-8")).hexdigest()
+        bucket = int(digest[:8], 16) % dim
+        sign = 1.0 if int(digest[8:10], 16) % 2 == 0 else -1.0
+        vector[bucket] += sign * (1 + math.log(count))
+    norm = math.sqrt(sum(value * value for value in vector))
+    if norm == 0:
+        return vector
+    return [value / norm for value in vector]
+
+
+class MilvusVectorStore:
+    """Optional Milvus vector backend for production-like RAG demos."""
+
+    def __init__(self, chunks: List[KnowledgeChunk]):
+        self.chunks = chunks
+        self.collection = os.getenv("MILVUS_COLLECTION", "skinscope_knowledge")
+        self.dim = _embedding_dim()
+        self.client = self._connect()
+        self._ensure_collection()
+        self._upsert_chunks()
+
+    def search(self, query_tokens: List[str]) -> Dict[str, float]:
+        query_vector = _hash_embedding(query_tokens, self.dim)
+        results = self.client.search(
+            collection_name=self.collection,
+            data=[query_vector],
+            anns_field="vector",
+            limit=max(len(self.chunks), 1),
+            output_fields=["chunk_id"],
+        )
+        scores: Dict[str, float] = {}
+        for hit in results[0] if results else []:
+            entity = hit.get("entity", {}) if isinstance(hit, dict) else getattr(hit, "entity", {})
+            chunk_id = entity.get("chunk_id") if isinstance(entity, dict) else None
+            distance = hit.get("distance", 0.0) if isinstance(hit, dict) else getattr(hit, "distance", 0.0)
+            if chunk_id:
+                scores[chunk_id] = max(0.0, float(distance))
+        return scores
+
+    def _connect(self):
+        try:
+            from pymilvus import MilvusClient
+        except Exception as exc:  # pragma: no cover - optional dependency.
+            raise RuntimeError("pymilvus is not installed") from exc
+
+        uri = os.getenv("MILVUS_URI", "http://localhost:19530")
+        token = os.getenv("MILVUS_TOKEN") or None
+        return MilvusClient(uri=uri, token=token)
+
+    def _ensure_collection(self) -> None:
+        if self.client.has_collection(self.collection):
+            return
+        self.client.create_collection(
+            collection_name=self.collection,
+            dimension=self.dim,
+            metric_type="COSINE",
+            consistency_level="Strong",
+        )
+
+    def _upsert_chunks(self) -> None:
+        data = [
+            {
+                "id": abs(hash(chunk.chunk_id)) % (2**63),
+                "chunk_id": chunk.chunk_id,
+                "vector": _hash_embedding(chunk.tokens, self.dim),
+            }
+            for chunk in self.chunks
         ]
-        return RetrievalResult(query, knowledge_type, top_k, 0.0, selected)
+        if data:
+            self.client.upsert(collection_name=self.collection, data=data)
 
+
+def _vector_scores(chunks: List[KnowledgeChunk], query_tokens: List[str]) -> tuple[Dict[str, float], str]:
+    backend = os.getenv("RAG_VECTOR_BACKEND", "local").lower().strip()
+    require_milvus = os.getenv("RAG_REQUIRE_MILVUS", "false").lower() == "true"
+    if backend == "milvus":
+        try:
+            return MilvusVectorStore(chunks).search(query_tokens), "milvus"
+        except Exception as exc:
+            if require_milvus:
+                raise
+            logger.warning(f"Milvus vector backend unavailable, fallback to local vector store: {exc}")
+    return LocalVectorStore(chunks).search(query_tokens), "local"
+
+
+def _retrieval_mode() -> str:
+    mode = os.getenv("RETRIEVAL_MODE", "hybrid").lower().strip()
+    if mode not in {"bm25", "vector", "hybrid"}:
+        logger.warning(f"未知 RETRIEVAL_MODE={mode}, 使用 hybrid")
+        return "hybrid"
+    return mode
+
+
+def _bm25_scores(chunks: List[KnowledgeChunk], query_tokens: List[str]) -> Dict[str, float]:
     query_counter = Counter(query_tokens)
     doc_freq = Counter()
     for chunk in chunks:
@@ -181,7 +356,7 @@ def retrieve_knowledge_detailed(query: str, knowledge_type: str = "all", top_k: 
     avg_len = sum(len(c.tokens) for c in chunks) / max(len(chunks), 1)
     k1 = 1.5
     b = 0.75
-    scored = []
+    scores = {}
 
     for chunk in chunks:
         tf = Counter(chunk.tokens)
@@ -193,8 +368,73 @@ def retrieve_knowledge_detailed(query: str, knowledge_type: str = "all", top_k: 
             idf = math.log(1 + (len(chunks) - doc_freq[token] + 0.5) / (doc_freq[token] + 0.5))
             denom = tf[token] + k1 * (1 - b + b * doc_len / max(avg_len, 1))
             score += idf * (tf[token] * (k1 + 1) / denom) * q_count
+        text = chunk.text.lower()
+        phrase_boost = sum(
+            6.0
+            for token in set(query_tokens)
+            if len(token) >= 2 and token not in GENERIC_QUERY_TERMS and token in text
+        )
+        score += phrase_boost
         if score > 0:
-            scored.append((score, chunk))
+            scores[chunk.chunk_id] = score
+    return scores
+
+
+def _normalize(scores: Dict[str, float]) -> Dict[str, float]:
+    if not scores:
+        return {}
+    max_score = max(scores.values())
+    if max_score <= 0:
+        return {}
+    return {key: value / max_score for key, value in scores.items()}
+
+
+def retrieve_knowledge_detailed(query: str, knowledge_type: str = "all", top_k: int = 4) -> RetrievalResult:
+    chunks = build_index(knowledge_type)
+    mode = _retrieval_mode()
+    if not chunks:
+        return RetrievalResult(query, knowledge_type, top_k, 0.0, [], mode)
+
+    query_tokens = _expand_query_tokens(query, _tokenize(query))
+    if not query_tokens:
+        selected = [
+            RetrievedChunk(
+                chunk_id=chunk.chunk_id,
+                source=chunk.source,
+                knowledge_type=chunk.knowledge_type,
+                score=0.0,
+                text=chunk.text,
+            )
+            for chunk in chunks[:top_k]
+        ]
+        return RetrievalResult(query, knowledge_type, top_k, 0.0, selected, mode)
+
+    bm25_scores = _bm25_scores(chunks, query_tokens)
+    bm25_norm = _normalize(bm25_scores)
+    vector_scores, vector_backend = _vector_scores(chunks, query_tokens)
+
+    if mode == "bm25":
+        combined_scores = bm25_scores
+        confidence_scale = 8.0
+    elif mode == "vector":
+        combined_scores = vector_scores
+        confidence_scale = 1.0
+    else:
+        combined_scores = {}
+        for chunk in chunks:
+            combined_scores[chunk.chunk_id] = (
+                0.65 * bm25_norm.get(chunk.chunk_id, 0.0)
+                + 0.35 * vector_scores.get(chunk.chunk_id, 0.0)
+            )
+        combined_scores = {key: value for key, value in combined_scores.items() if value > 0}
+        confidence_scale = 1.0
+
+    chunk_by_id = {chunk.chunk_id: chunk for chunk in chunks}
+    scored = [
+        (score, chunk_by_id[chunk_id])
+        for chunk_id, score in combined_scores.items()
+        if chunk_id in chunk_by_id
+    ]
 
     scored.sort(key=lambda item: item[0], reverse=True)
     if scored:
@@ -211,11 +451,17 @@ def retrieve_knowledge_detailed(query: str, knowledge_type: str = "all", top_k: 
             knowledge_type=chunk.knowledge_type,
             score=float(score),
             text=chunk.text,
+            score_details={
+                "bm25": bm25_scores.get(chunk.chunk_id, 0.0),
+                "bm25_norm": bm25_norm.get(chunk.chunk_id, 0.0),
+                "vector": vector_scores.get(chunk.chunk_id, 0.0),
+                "final": float(score),
+            },
         )
         for score, chunk in selected_pairs
     ]
-    confidence = min(1.0, best_score / 8.0) if best_score > 0 else 0.0
-    return RetrievalResult(query, knowledge_type, top_k, confidence, selected)
+    confidence = min(1.0, best_score / confidence_scale) if best_score > 0 else 0.0
+    return RetrievalResult(query, knowledge_type, top_k, confidence, selected, mode, vector_backend)
 
 
 def retrieve_knowledge(query: str, knowledge_type: str = "all", top_k: int = 4) -> str:

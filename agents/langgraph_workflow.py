@@ -106,6 +106,32 @@ class SkinScopeSupportGraph:
     def runtime_info(self) -> Dict[str, Any]:
         return {
             "framework": "langgraph" if LANGGRAPH_AVAILABLE else "langgraph-compatible-fallback",
+            "agent_roles": [
+                {
+                    "name": "RouterAgent",
+                    "responsibility": "Classify intent and select the next specialist agent.",
+                },
+                {
+                    "name": "ProductAgent",
+                    "responsibility": "Answer product capability and device-parameter questions with RAG evidence.",
+                },
+                {
+                    "name": "ServiceAgent",
+                    "responsibility": "Handle after-sales troubleshooting and account/report issues with RAG evidence.",
+                },
+                {
+                    "name": "DefaultAgent",
+                    "responsibility": "Handle greetings, unclear requests and fallback replies.",
+                },
+                {
+                    "name": "ResponseGuardAgent",
+                    "responsibility": "Inspect medical, payment, leakage and low-confidence risks.",
+                },
+                {
+                    "name": "HumanHandoffAgent",
+                    "responsibility": "Route complaints, manual-service requests and risky conversations to manual mode.",
+                },
+            ],
             "graph_nodes": [
                 "load_session",
                 "route_intent",

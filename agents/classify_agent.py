@@ -4,7 +4,12 @@ SkinScope 智能客服系统 - 意图分类 Agent
 
 from pathlib import Path
 from typing import List, Dict
-from loguru import logger
+try:
+    from loguru import logger
+except ImportError:
+    import logging
+    logging.basicConfig(level=logging.INFO)
+    logger = logging.getLogger(__name__)
 
 from .base_agent import BaseAgent
 
@@ -34,12 +39,14 @@ class ClassifyAgent(BaseAgent):
     def get_intent(self) -> str:
         return "classify"
 
-    def classify(self, user_msg: str, context: str) -> str:
+    def classify(self, user_msg: str, context: str, allow_fallback: bool = True) -> str:
         """分类用户意图"""
+        if self.client is None:
+            return self._fallback_classify(user_msg) if allow_fallback else ""
         try:
             messages = [
                 {"role": "system", "content": CLASSIFY_PROMPT},
-                {"role": "user", "content": f"请分类以下消息的意图：{user_msg}"},
+                {"role": "user", "content": f"历史上下文：{context}\n\n请分类以下消息的意图：{user_msg}"},
             ]
 
             response = self.client.chat.completions.create(
@@ -48,13 +55,14 @@ class ClassifyAgent(BaseAgent):
                 temperature=0.1,
                 max_tokens=50,
                 top_p=0.9,
+                timeout=3,
             )
 
             reply = response.choices[0].message.content
 
             if not reply:
                 logger.warning("LLM 分类返回空内容")
-                return self._fallback_classify(user_msg)
+                return self._fallback_classify(user_msg) if allow_fallback else ""
 
             # 过滤 think 标签
             import re
@@ -69,11 +77,11 @@ class ClassifyAgent(BaseAgent):
                 if valid in intent:
                     return valid
 
-            return self._fallback_classify(user_msg)
+            return self._fallback_classify(user_msg) if allow_fallback else ""
 
         except Exception as e:
             logger.error(f"LLM 分类失败: {e}")
-            return self._fallback_classify(user_msg)
+            return self._fallback_classify(user_msg) if allow_fallback else ""
 
     def _fallback_classify(self, user_msg: str) -> str:
         """兜底分类：基于简单规则"""

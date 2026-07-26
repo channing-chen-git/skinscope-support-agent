@@ -99,11 +99,11 @@ def eval_retrieval():
     for query, knowledge_type, keywords in RETRIEVAL_CASES:
         result = knowledge_retriever.retrieve_knowledge_detailed(query, knowledge_type=knowledge_type, top_k=4)
         text = result.to_prompt()
-        ok = all(keyword in text for keyword in keywords)
+        ok = all(keyword in text for keyword in keywords) and result.retrieval_mode in {"bm25", "vector", "hybrid"}
         passed += int(ok)
         print(
             f"[retrieval] {query} type={knowledge_type} "
-            f"confidence={result.confidence:.3f} {'OK' if ok else 'FAIL'}"
+            f"mode={result.retrieval_mode} confidence={result.confidence:.3f} {'OK' if ok else 'FAIL'}"
         )
     return passed, len(RETRIEVAL_CASES)
 

@@ -108,6 +108,7 @@ class BaseAgent(ABC):
             self.client = OpenAI(
                 api_key=config.llm.api_key,
                 base_url=config.llm.api_base,
+                max_retries=0,
             )
         self.model_name = config.llm.model_name
 
@@ -127,6 +128,8 @@ class BaseAgent(ABC):
             image_desc: 图像描述（多模态）
         """
         if self.client is None:
+            if config.llm.require_api:
+                raise RuntimeError("OpenAI SDK is not installed and REQUIRE_LLM=true")
             logger.error("OpenAI SDK is not installed; returning default reply.")
             return self._apply_response_guard(user_msg, self._get_default_reply(user_msg))
 
@@ -150,6 +153,8 @@ class BaseAgent(ABC):
             reply = response.choices[0].message.content
 
             if not reply:
+                if config.llm.require_api:
+                    raise RuntimeError("LLM returned empty content")
                 logger.warning("模型返回空内容")
                 return self._get_default_reply(user_msg)
 
@@ -161,6 +166,8 @@ class BaseAgent(ABC):
                 reply = reply.split('<think>')[0].strip()
 
             if not reply or len(reply) < 2:
+                if config.llm.require_api:
+                    raise RuntimeError("LLM reply became empty after filtering")
                 logger.warning(f"过滤后回复为空")
                 return self._get_default_reply(user_msg)
 
@@ -168,6 +175,8 @@ class BaseAgent(ABC):
 
         except Exception as e:
             logger.error(f"LLM 调用失败: {e}")
+            if config.llm.require_api:
+                raise
             return self._apply_response_guard(user_msg, self._get_default_reply(user_msg))
 
     def generate_stream(self, user_msg: str, context: str, image_desc: str = ""):

@@ -8,10 +8,10 @@
 
 ## 核心能力
 
-- 多意图路由：产品咨询、售后问题、价格/账号/报告问题、投诉和人工接管。
+- Hybrid 意图路由：规则优先处理高频明确意图，低置信度或多意图冲突时调用 LLM ClassifyAgent 兜底。
 - LangGraph 工作流：将 session 加载、意图识别、回复生成、人工接管策略、上下文持久化拆成显式节点。
-- 专家 Agent：ProductAgent、ServiceAgent、DefaultAgent。
-- 轻量 RAG：基于知识库 chunk 的 BM25-like 检索，返回 source、chunk_id、score、confidence。
+- 多 Agent 协作：RouterAgent 负责意图路由，ProductAgent / ServiceAgent / DefaultAgent 负责领域回复，ResponseGuardAgent 负责安全检查，HumanHandoffAgent 负责人工接管。
+- Hybrid RAG：基于知识库 chunk 的 BM25 + LocalVectorStore/Milvus 向量检索混合召回，返回 source、chunk_id、score、score_details、confidence、retrieval_mode、vector_backend。
 - ResponseGuard：付款风险、医学越界、来源泄露、低置信度澄清和人工接管建议。
 - AgentTrace：记录 trace_id、路由、检索、guardrail 和耗时指标。
 - 多入口：FastAPI、Web 页面、SSE 流式响应、图像/语音接口预留、企业微信接入。
@@ -32,6 +32,33 @@ User Message
 ```
 
 其中 `generate_reply` 节点内部会调用专家 Agent，完成知识检索、LLM 生成与 ResponseGuard 安全约束。
+
+多 Agent 协作链路：
+
+```text
+RouterAgent
+    -> ProductAgent / ServiceAgent / DefaultAgent
+    -> RAG Retriever: bm25 | vector | hybrid
+    -> LLM response generation
+    -> ResponseGuardAgent
+    -> HumanHandoffAgent when risk or manual intent is detected
+```
+
+RAG 检索模式可通过环境变量切换：
+
+```bash
+RETRIEVAL_MODE=hybrid
+TOP_K_RESULTS=3
+ENABLE_LLM_INTENT_ROUTER=true
+RAG_VECTOR_BACKEND=local
+# RAG_VECTOR_BACKEND=milvus
+MILVUS_URI=http://localhost:19530
+MILVUS_COLLECTION=skinscope_knowledge
+```
+
+`hybrid` 是默认模式：BM25 保证关键词命中，向量检索补充语义召回。默认 `RAG_VECTOR_BACKEND=local`，无需外部服务即可运行；设置 `RAG_VECTOR_BACKEND=milvus` 后会使用 Milvus collection 存储和检索知识 chunk 向量。当前 demo 使用 deterministic hash embedding 保持本地可复现，生产环境可替换为 bge、text2vec 或 OpenAI embedding。
+
+意图路由也采用 hybrid 设计：`IntentRouter` 先用关键词和正则处理人工、投诉、WiFi 故障、产品参数等高频明确问题；当规则没有命中、多个意图冲突或置信度不足时，再调用 `ClassifyAgent` 结合当前消息和历史上下文做 LLM 分类。这样兼顾低延迟、可解释性和复杂语义理解能力。
 
 ## 运行
 
@@ -102,4 +129,4 @@ python tools/eval_agent_pipeline.py
 
 ## 诚实边界
 
-当前是轻量 RAG，不是向量数据库；当前路由是规则优先，不是训练分类模型；当前 guardrail 是确定性规则，不是独立安全模型。编排层已升级为 LangGraph，后续可以继续扩展失败重试、人工审批节点和更复杂的多分支状态流。
+当前 RAG 使用本地向量检索适配层，不依赖外部向量数据库服务；当前路由是规则优先，不是训练分类模型；当前 guardrail 是确定性规则，不是独立安全模型。编排层已升级为 LangGraph，后续可以继续扩展失败重试、人工审批节点和更复杂的多分支状态流。

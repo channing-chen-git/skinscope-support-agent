@@ -5,6 +5,7 @@ SkinScope 智能客服系统 - 意图路由器
 """
 
 import re
+import os
 from typing import Dict
 try:
     from loguru import logger
@@ -16,6 +17,7 @@ except ImportError:
 from .product_agent import ProductAgent
 from .service_agent import ServiceAgent
 from .default_agent import DefaultAgent
+from .classify_agent import ClassifyAgent
 from .base_agent import BaseAgent
 
 
@@ -31,6 +33,8 @@ class IntentRouter:
             "service": ServiceAgent(),   # 售后服务：简洁精准
             "default": DefaultAgent(),   # 问候/其他：简短引导
         }
+        self.classifier = ClassifyAgent()
+        self.enable_llm_router = os.getenv("ENABLE_LLM_INTENT_ROUTER", "true").lower() == "true"
 
         self.keyword_rules = {
             "manual": {
@@ -86,7 +90,7 @@ class IntentRouter:
         text_clean = re.sub(r'[^\w\u4e00-\u9fa5]', '', user_msg)
         candidates = []
 
-        def hit(intent: str) -> bool:
+        def score_intent(intent: str) -> None:
             rule = self.keyword_rules[intent]
             keywords = [kw for kw in rule.get("keywords", []) if kw in text_clean]
             patterns = [
@@ -102,17 +106,63 @@ class IntentRouter:
                     "matched_keywords": keywords[:8],
                     "matched_patterns": patterns[:4],
                 })
-                return True
-            return False
 
-        for intent in ["manual", "greeting", "price", "service", "product", "complaint"]:
-            if hit(intent):
+        priority = ["manual", "complaint", "service", "product", "price", "greeting"]
+        for intent in priority:
+            score_intent(intent)
+
+        candidates.sort(key=lambda item: (-item["score"], priority.index(item["intent"])))
+        if candidates:
+            top = candidates[0]
+            second_score = candidates[1]["score"] if len(candidates) > 1 else 0
+            high_confidence = top["score"] >= 4 and top["score"] > second_score
+
+            if top["intent"] in {"manual", "complaint"}:
                 return {
-                    "intent": intent,
-                    "strategy": "keyword_pattern_rule",
+                    "intent": "manual",
+                    "strategy": "rule_safety_route",
                     "candidates": candidates,
                     "text_length": len(user_msg),
                 }
+
+            if high_confidence or not self.enable_llm_router:
+                return {
+                    "intent": top["intent"],
+                    "strategy": "keyword_pattern_rule",
+                    "candidates": candidates,
+                    "text_length": len(user_msg),
+                    "confidence": "high" if high_confidence else "rule_only",
+                }
+
+            llm_intent = self._classify_with_llm(user_msg, context)
+            if llm_intent:
+                return {
+                    "intent": llm_intent,
+                    "strategy": "hybrid_rule_llm_router",
+                    "rule_intent": top["intent"],
+                    "llm_intent": llm_intent,
+                    "candidates": candidates,
+                    "text_length": len(user_msg),
+                    "confidence": "llm_fallback",
+                }
+
+            return {
+                "intent": top["intent"],
+                "strategy": "keyword_pattern_rule_low_confidence",
+                "candidates": candidates,
+                "text_length": len(user_msg),
+                "confidence": "low",
+            }
+
+        llm_intent = self._classify_with_llm(user_msg, context)
+        if llm_intent:
+            return {
+                "intent": llm_intent,
+                "strategy": "llm_router_no_rule_hit",
+                "candidates": [],
+                "text_length": len(user_msg),
+                "confidence": "llm_fallback",
+            }
 
         return {
             "intent": "default",
@@ -120,6 +170,29 @@ class IntentRouter:
             "candidates": [],
             "text_length": len(user_msg),
         }
+
+    def _classify_with_llm(self, user_msg: str, context: str = "") -> str:
+        if not self.enable_llm_router:
+            return ""
+        try:
+            intent = self.classifier.classify(user_msg, context, allow_fallback=False)
+        except Exception as exc:
+            logger.warning(f"LLM 意图分类失败，使用规则兜底: {exc}")
+            return ""
+        return self._normalize_intent(intent)
+
+    def _normalize_intent(self, intent: str) -> str:
+        mapping = {
+            "product": "product",
+            "service": "service",
+            "price": "product",
+            "greeting": "default",
+            "other": "default",
+            "default": "default",
+            "complaint": "manual",
+            "manual": "manual",
+        }
+        return mapping.get((intent or "").lower().strip(), "")
 
     def detect(self, user_msg: str, context: str = "") -> str:
         """检测用户意图"""
@@ -130,6 +203,9 @@ class IntentRouter:
         route_meta = self.detect_verbose(user_msg, context)
         intent = route_meta["intent"]
         agent = self.get_agent(intent)
+        route_meta["coordinator"] = "RouterAgent"
+        route_meta["selected_agent"] = agent.__class__.__name__
+        route_meta["collaboration_pattern"] = "router -> specialist -> response_guard -> optional_handoff"
         logger.info(f"意图识别: {intent}")
         return {
             "intent": intent,

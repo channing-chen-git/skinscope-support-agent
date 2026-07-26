@@ -44,6 +44,7 @@ class LLMConfig:
     api_base: str = os.getenv("LLM_API_BASE", "http://localhost:8000/v1")
     api_key: str = os.getenv("LLM_API_KEY", "EMPTY")
     model_name: str = os.getenv("LLM_MODEL_NAME", "Qwen3.5-2B")
+    require_api: bool = os.getenv("REQUIRE_LLM", "true").lower() == "true"
 
     # 采样参数（官方推荐：文本任务非思考模式）
     max_tokens: int = int(os.getenv("LLM_MAX_TOKENS", "4096"))
@@ -90,6 +91,7 @@ class KnowledgeConfig:
     knowledge_dir: str = os.getenv("KNOWLEDGE_DIR", str(BASE_DIR / "knowledge"))
     max_context_length: int = int(os.getenv("MAX_CONTEXT_LENGTH", "4096"))
     top_k: int = int(os.getenv("TOP_K_RESULTS", "3"))
+    retrieval_mode: str = os.getenv("RETRIEVAL_MODE", "hybrid")
     enabled: bool = os.getenv("ENABLE_RAG", "true").lower() == "true"
 
 
