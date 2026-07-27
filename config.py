@@ -82,6 +82,7 @@ class VisionConfig:
 class DatabaseConfig:
     """数据库配置"""
     db_path: str = _resolve_path(os.getenv("DB_PATH", str(RUNTIME_DIR / "chat_history.db")))
+    database_url: str = os.getenv("DATABASE_URL", f"sqlite:///{db_path.replace(os.sep, '/')}")
     chroma_path: str = _resolve_path(os.getenv("CHROMA_PATH", str(RUNTIME_DIR / "chroma_db")))
 
 

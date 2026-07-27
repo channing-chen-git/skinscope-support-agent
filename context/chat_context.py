@@ -1,11 +1,9 @@
 ﻿"""
 SkinScope 智能客服系统 - 对话上下文管理
 
-参考 XianyuAutoAgent 的设计，使用 SQLite 存储对话历史
+参考 XianyuAutoAgent 的设计，使用可配置数据库存储对话历史
 """
 
-import sqlite3
-import os
 import json
 from datetime import datetime
 from typing import List, Dict, Optional
@@ -16,7 +14,7 @@ except ImportError:
     logging.basicConfig(level=logging.INFO)
     logger = logging.getLogger(__name__)
 
-from config import config
+from context.database import db
 
 
 class ChatContextManager:
@@ -28,65 +26,85 @@ class ChatContextManager:
 
     def __init__(self, max_history: int = 50):
         self.max_history = max_history
-        self.db_path = config.database.db_path
         self._init_db()
 
     def _init_db(self):
         """初始化数据库"""
-        db_dir = os.path.dirname(self.db_path)
-        if db_dir and not os.path.exists(db_dir):
-            os.makedirs(db_dir)
+        with db.connection() as conn:
+            cursor = conn.cursor()
 
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
+            if db.backend == "mysql":
+                cursor.execute("""
+                CREATE TABLE IF NOT EXISTS messages (
+                    id INTEGER PRIMARY KEY AUTO_INCREMENT,
+                    session_id VARCHAR(128) NOT NULL,
+                    user_id VARCHAR(128) NOT NULL,
+                    role VARCHAR(32) NOT NULL,
+                    content TEXT NOT NULL,
+                    content_type VARCHAR(32) DEFAULT 'text',
+                    metadata TEXT,
+                    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    INDEX idx_session (session_id),
+                    INDEX idx_user (user_id),
+                    INDEX idx_timestamp (timestamp)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """)
+                cursor.execute("""
+                CREATE TABLE IF NOT EXISTS sessions (
+                    session_id VARCHAR(128) PRIMARY KEY,
+                    user_id VARCHAR(128) NOT NULL,
+                    user_name VARCHAR(255),
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    last_active DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    status VARCHAR(32) DEFAULT 'active',
+                    manual_mode TINYINT DEFAULT 0
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """)
+            else:
+                cursor.execute("""
+                CREATE TABLE IF NOT EXISTS messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    content_type TEXT DEFAULT 'text',
+                    metadata TEXT,
+                    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
+                )
+                """)
+                cursor.execute("""
+                CREATE TABLE IF NOT EXISTS sessions (
+                    session_id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    user_name TEXT,
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    last_active DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    status TEXT DEFAULT 'active',
+                    manual_mode INTEGER DEFAULT 0
+                )
+                """)
+                cursor.execute("CREATE INDEX IF NOT EXISTS idx_session ON messages (session_id)")
+                cursor.execute("CREATE INDEX IF NOT EXISTS idx_user ON messages (user_id)")
+                cursor.execute("CREATE INDEX IF NOT EXISTS idx_timestamp ON messages (timestamp)")
 
-        # 消息表
-        cursor.execute('''
-        CREATE TABLE IF NOT EXISTS messages (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            session_id TEXT NOT NULL,
-            user_id TEXT NOT NULL,
-            role TEXT NOT NULL,
-            content TEXT NOT NULL,
-            content_type TEXT DEFAULT 'text',
-            metadata TEXT,
-            timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
-        )
-        ''')
+            conn.commit()
+        logger.info(f"数据库初始化完成: {db.describe()}")
 
-        # 会话表
-        cursor.execute('''
-        CREATE TABLE IF NOT EXISTS sessions (
-            session_id TEXT PRIMARY KEY,
-            user_id TEXT NOT NULL,
-            user_name TEXT,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            last_active DATETIME DEFAULT CURRENT_TIMESTAMP,
-            status TEXT DEFAULT 'active',
-            manual_mode INTEGER DEFAULT 0
-        )
-        ''')
-
-        # 创建索引
-        cursor.execute('CREATE INDEX IF NOT EXISTS idx_session ON messages (session_id)')
-        cursor.execute('CREATE INDEX IF NOT EXISTS idx_user ON messages (user_id)')
-        cursor.execute('CREATE INDEX IF NOT EXISTS idx_timestamp ON messages (timestamp)')
-
-        conn.commit()
-        conn.close()
-        logger.info(f"数据库初始化完成: {self.db_path}")
+    @staticmethod
+    def _now() -> str:
+        return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     def get_or_create_session(self, session_id: str, user_id: str, user_name: str = "") -> Dict:
         """获取或创建会话"""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-
-        try:
-            cursor.execute("SELECT * FROM sessions WHERE session_id = ?", (session_id,))
+        with db.connection() as conn:
+            cursor = conn.cursor()
+            db.execute(cursor, "SELECT * FROM sessions WHERE session_id = ?", (session_id,))
             session = cursor.fetchone()
 
             if not session:
-                cursor.execute(
+                db.execute(
+                    cursor,
                     "INSERT INTO sessions (session_id, user_id, user_name) VALUES (?, ?, ?)",
                     (session_id, user_id, user_name)
                 )
@@ -106,8 +124,6 @@ class ChatContextManager:
                 "status": session[5],
                 "manual_mode": bool(session[6]),
             }
-        finally:
-            conn.close()
 
     def add_message(
         self,
@@ -119,44 +135,52 @@ class ChatContextManager:
         metadata: Optional[Dict] = None,
     ):
         """添加消息到历史"""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-
-        try:
-            cursor.execute(
+        with db.connection() as conn:
+            cursor = conn.cursor()
+            try:
+                db.execute(
+                    cursor,
                 """INSERT INTO messages (session_id, user_id, role, content, content_type, metadata)
                    VALUES (?, ?, ?, ?, ?, ?)""",
-                (session_id, user_id, role, content, content_type,
-                 json.dumps(metadata, ensure_ascii=False) if metadata else None)
-            )
+                    (session_id, user_id, role, content, content_type,
+                     json.dumps(metadata, ensure_ascii=False) if metadata else None)
+                )
 
-            # 更新会话活跃时间
-            cursor.execute(
-                "UPDATE sessions SET last_active = ? WHERE session_id = ?",
-                (datetime.now().isoformat(), session_id)
-            )
+                # 更新会话活跃时间
+                db.execute(
+                    cursor,
+                    "UPDATE sessions SET last_active = ? WHERE session_id = ?",
+                    (self._now(), session_id)
+                )
 
-            # 清理旧消息
-            cursor.execute(
-                """DELETE FROM messages WHERE session_id = ? AND id NOT IN
-                   (SELECT id FROM messages WHERE session_id = ? ORDER BY timestamp DESC LIMIT ?)""",
-                (session_id, session_id, self.max_history)
-            )
+                # 清理旧消息：先查保留 ID，再删除其他记录，兼容 SQLite/MySQL。
+                db.execute(
+                    cursor,
+                    """SELECT id FROM messages
+                       WHERE session_id = ?
+                       ORDER BY timestamp DESC, id DESC LIMIT ?""",
+                    (session_id, self.max_history)
+                )
+                keep_ids = [row[0] for row in cursor.fetchall()]
+                if keep_ids:
+                    placeholders = ", ".join(["?"] * len(keep_ids))
+                    db.execute(
+                        cursor,
+                        f"DELETE FROM messages WHERE session_id = ? AND id NOT IN ({placeholders})",
+                        (session_id, *keep_ids)
+                    )
 
-            conn.commit()
-        except Exception as e:
-            logger.error(f"添加消息失败: {e}")
-            conn.rollback()
-        finally:
-            conn.close()
+                conn.commit()
+            except Exception as e:
+                logger.error(f"添加消息失败: {e}")
+                conn.rollback()
 
     def get_context(self, session_id: str, limit: int = 20) -> str:
         """获取对话历史上下文"""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-
-        try:
-            cursor.execute(
+        with db.connection() as conn:
+            cursor = conn.cursor()
+            db.execute(
+                cursor,
                 """SELECT role, content FROM messages
                    WHERE session_id = ?
                    ORDER BY timestamp DESC LIMIT ?""",
@@ -172,16 +196,13 @@ class ChatContextManager:
                 context_lines.append(f"{role_name}: {content}")
 
             return "\n".join(context_lines)
-        finally:
-            conn.close()
 
     def get_context_messages(self, session_id: str, limit: int = 20) -> List[Dict]:
         """获取对话历史（消息格式）"""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-
-        try:
-            cursor.execute(
+        with db.connection() as conn:
+            cursor = conn.cursor()
+            db.execute(
+                cursor,
                 """SELECT role, content FROM messages
                    WHERE session_id = ?
                    ORDER BY timestamp DESC LIMIT ?""",
@@ -192,32 +213,23 @@ class ChatContextManager:
             messages.reverse()
 
             return [{"role": role, "content": content} for role, content in messages]
-        finally:
-            conn.close()
 
     def set_manual_mode(self, session_id: str, manual: bool):
         """设置人工接管模式"""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-
-        try:
-            cursor.execute(
+        with db.connection() as conn:
+            cursor = conn.cursor()
+            db.execute(
+                cursor,
                 "UPDATE sessions SET manual_mode = ? WHERE session_id = ?",
                 (1 if manual else 0, session_id)
             )
             conn.commit()
             logger.info(f"会话 {session_id} {'进入' if manual else '退出'}人工模式")
-        finally:
-            conn.close()
 
     def is_manual_mode(self, session_id: str) -> bool:
         """检查是否处于人工模式"""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-
-        try:
-            cursor.execute("SELECT manual_mode FROM sessions WHERE session_id = ?", (session_id,))
+        with db.connection() as conn:
+            cursor = conn.cursor()
+            db.execute(cursor, "SELECT manual_mode FROM sessions WHERE session_id = ?", (session_id,))
             result = cursor.fetchone()
             return bool(result[0]) if result else False
-        finally:
-            conn.close()

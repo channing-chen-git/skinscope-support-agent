@@ -7,8 +7,8 @@ SkinScope 智能客服系统 - 管理后台 API
 
 import csv
 import io
-import sqlite3
 import os
+from datetime import datetime, timedelta
 from typing import Optional, List
 from fastapi import APIRouter, HTTPException, Query, Depends
 from fastapi.security import APIKeyHeader
@@ -16,7 +16,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 from loguru import logger
 
-from config import config
+from context.database import db
 
 router = APIRouter(prefix="/api/admin", tags=["管理后台"])
 
@@ -55,31 +55,31 @@ class UserInfo(BaseModel):
 async def get_stats(_=Depends(verify_admin_key)):
     """获取系统统计"""
     try:
-        conn = sqlite3.connect(config.database.db_path)
-        cursor = conn.cursor()
+        with db.connection() as conn:
+            cursor = conn.cursor()
 
-        cursor.execute("SELECT COUNT(*) FROM sessions")
-        total_sessions = cursor.fetchone()[0]
+            cursor.execute("SELECT COUNT(*) FROM sessions")
+            total_sessions = cursor.fetchone()[0]
 
-        cursor.execute("SELECT COUNT(*) FROM messages")
-        total_messages = cursor.fetchone()[0]
+            cursor.execute("SELECT COUNT(*) FROM messages")
+            total_messages = cursor.fetchone()[0]
 
-        cursor.execute("""
-            SELECT COUNT(*) FROM sessions
-            WHERE last_active > datetime('now', '-1 day')
-        """)
-        active_sessions = cursor.fetchone()[0]
+            active_threshold = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
+            db.execute(
+                cursor,
+                "SELECT COUNT(*) FROM sessions WHERE last_active > ?",
+                (active_threshold,),
+            )
+            active_sessions = cursor.fetchone()[0]
 
-        cursor.execute("""
-            SELECT content, COUNT(*) as count FROM messages
-            WHERE role = 'user'
-            GROUP BY content
-            ORDER BY count DESC
-            LIMIT 10
-        """)
-        top_questions = [{"question": row[0], "count": row[1]} for row in cursor.fetchall()]
-
-        conn.close()
+            cursor.execute("""
+                SELECT content, COUNT(*) as count FROM messages
+                WHERE role = 'user'
+                GROUP BY content
+                ORDER BY count DESC
+                LIMIT 10
+            """)
+            top_questions = [{"question": row[0], "count": row[1]} for row in cursor.fetchall()]
 
         return StatsResponse(
             total_sessions=total_sessions,
@@ -103,29 +103,31 @@ async def get_stats(_=Depends(verify_admin_key)):
 async def get_users(limit: int = Query(50), offset: int = Query(0), _=Depends(verify_admin_key)):
     """获取用户列表"""
     try:
-        conn = sqlite3.connect(config.database.db_path)
-        cursor = conn.cursor()
+        with db.connection() as conn:
+            cursor = conn.cursor()
 
-        cursor.execute("""
-            SELECT user_id, user_name,
-                   COUNT(DISTINCT session_id) as session_count,
-                   MAX(last_active) as last_active
-            FROM sessions
-            GROUP BY user_id
-            ORDER BY last_active DESC
-            LIMIT ? OFFSET ?
-        """, (limit, offset))
+            db.execute(
+                cursor,
+                """
+                SELECT user_id, user_name,
+                       COUNT(DISTINCT session_id) as session_count,
+                       MAX(last_active) as last_active
+                FROM sessions
+                GROUP BY user_id, user_name
+                ORDER BY last_active DESC
+                LIMIT ? OFFSET ?
+                """,
+                (limit, offset),
+            )
 
-        users = []
-        for row in cursor.fetchall():
-            users.append(UserInfo(
-                user_id=row[0],
-                user_name=row[1] or row[0],
-                session_count=row[2],
-                last_active=row[3],
-            ))
-
-        conn.close()
+            users = []
+            for row in cursor.fetchall():
+                users.append(UserInfo(
+                    user_id=row[0],
+                    user_name=row[1] or row[0],
+                    session_count=row[2],
+                    last_active=str(row[3]),
+                ))
         return users
 
     except Exception as e:
@@ -137,26 +139,28 @@ async def get_users(limit: int = Query(50), offset: int = Query(0), _=Depends(ve
 async def get_user_sessions(user_id: str, _=Depends(verify_admin_key)):
     """获取用户的会话列表"""
     try:
-        conn = sqlite3.connect(config.database.db_path)
-        cursor = conn.cursor()
+        with db.connection() as conn:
+            cursor = conn.cursor()
 
-        cursor.execute("""
-            SELECT session_id, created_at, last_active, status
-            FROM sessions
-            WHERE user_id = ?
-            ORDER BY last_active DESC
-        """, (user_id,))
+            db.execute(
+                cursor,
+                """
+                SELECT session_id, created_at, last_active, status
+                FROM sessions
+                WHERE user_id = ?
+                ORDER BY last_active DESC
+                """,
+                (user_id,),
+            )
 
-        sessions = []
-        for row in cursor.fetchall():
-            sessions.append({
-                "session_id": row[0],
-                "created_at": row[1],
-                "last_active": row[2],
-                "status": row[3],
-            })
-
-        conn.close()
+            sessions = []
+            for row in cursor.fetchall():
+                sessions.append({
+                    "session_id": row[0],
+                    "created_at": str(row[1]),
+                    "last_active": str(row[2]),
+                    "status": row[3],
+                })
         return {"sessions": sessions}
 
     except Exception as e:
@@ -175,25 +179,24 @@ async def export_sessions(
 ):
     """导出会话列表 (CSV)"""
     try:
-        conn = sqlite3.connect(config.database.db_path)
-        cursor = conn.cursor()
+        with db.connection() as conn:
+            cursor = conn.cursor()
 
-        query = "SELECT session_id, user_id, user_name, created_at, last_active, status FROM sessions WHERE 1=1"
-        params = []
+            query = "SELECT session_id, user_id, user_name, created_at, last_active, status FROM sessions WHERE 1=1"
+            params = []
 
-        if user_id:
-            query += " AND user_id = ?"
-            params.append(user_id)
-        if start_date:
-            query += " AND created_at >= ?"
-            params.append(start_date)
-        if end_date:
-            query += " AND created_at <= ?"
-            params.append(end_date)
+            if user_id:
+                query += " AND user_id = ?"
+                params.append(user_id)
+            if start_date:
+                query += " AND created_at >= ?"
+                params.append(start_date)
+            if end_date:
+                query += " AND created_at <= ?"
+                params.append(end_date)
 
-        cursor.execute(query, params)
-        sessions = cursor.fetchall()
-        conn.close()
+            db.execute(cursor, query, params)
+            sessions = cursor.fetchall()
 
         output = io.StringIO()
         writer = csv.writer(output)
@@ -216,17 +219,18 @@ async def export_sessions(
 async def export_messages(session_id: str, _=Depends(verify_admin_key)):
     """导出指定会话的消息 (CSV)"""
     try:
-        conn = sqlite3.connect(config.database.db_path)
-        cursor = conn.cursor()
-
-        cursor.execute("""
-            SELECT role, content, timestamp FROM messages
-            WHERE session_id = ?
-            ORDER BY timestamp ASC
-        """, (session_id,))
-
-        messages = cursor.fetchall()
-        conn.close()
+        with db.connection() as conn:
+            cursor = conn.cursor()
+            db.execute(
+                cursor,
+                """
+                SELECT role, content, timestamp FROM messages
+                WHERE session_id = ?
+                ORDER BY timestamp ASC
+                """,
+                (session_id,),
+            )
+            messages = cursor.fetchall()
 
         output = io.StringIO()
         writer = csv.writer(output)
@@ -249,16 +253,14 @@ async def export_messages(session_id: str, _=Depends(verify_admin_key)):
 async def export_all(_=Depends(verify_admin_key)):
     """导出所有数据 (CSV)"""
     try:
-        conn = sqlite3.connect(config.database.db_path)
-        cursor = conn.cursor()
+        with db.connection() as conn:
+            cursor = conn.cursor()
 
-        cursor.execute("SELECT * FROM sessions")
-        sessions = cursor.fetchall()
+            cursor.execute("SELECT * FROM sessions")
+            sessions = cursor.fetchall()
 
-        cursor.execute("SELECT * FROM messages")
-        messages = cursor.fetchall()
-
-        conn.close()
+            cursor.execute("SELECT * FROM messages")
+            messages = cursor.fetchall()
 
         output = io.StringIO()
         writer = csv.writer(output)

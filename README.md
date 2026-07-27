@@ -108,8 +108,19 @@ copy .env.example .env
 ```bash
 SKINSCOPE_RUNTIME_DIR=./runtime
 DB_PATH=./runtime/chat_history.db
+DATABASE_URL=sqlite:///./runtime/chat_history.db
 AGENT_TRACE_DIR=./runtime/agent_traces
 ```
+
+### 会话存储：SQLite 本地可跑，MySQL 生产可配
+
+客服 Agent 需要保留多轮会话、人工接管状态和历史消息。项目默认使用 SQLite，方便本地 demo、GitHub CI 和离线评测快速运行；生产部署时可以通过 `DATABASE_URL` 切换到 MySQL：
+
+```bash
+DATABASE_URL=mysql+pymysql://user:password@localhost:3306/skinscope_agent
+```
+
+代码中的 `context/database.py` 封装了 SQLite/MySQL 的连接差异，`ChatContextManager`、健康检查、后台统计和对话挖掘工具都通过同一个数据库入口访问会话数据。
 
 安装依赖并启动：
 
@@ -147,4 +158,4 @@ python tools/eval_agent_pipeline.py
 
 ## 诚实边界
 
-当前 RAG 默认使用本地向量检索适配层，不依赖外部向量数据库服务；Milvus 后端已拆分离线 ingestion 和在线 search，但 demo embedding 仍是 deterministic hash embedding，生产环境应替换为真实 embedding 模型。当前路由是规则优先，不是训练分类模型；当前 guardrail 是确定性规则，不是独立安全模型。编排层已升级为 LangGraph，后续可以继续扩展失败重试、人工审批节点和更复杂的多分支状态流。
+当前 RAG 默认使用本地向量检索适配层，不依赖外部向量数据库服务；Milvus 后端已拆分离线 ingestion 和在线 search，但 demo embedding 仍是 deterministic hash embedding，生产环境应替换为真实 embedding 模型。会话存储默认 SQLite，生产可通过 `DATABASE_URL` 切换 MySQL。当前路由是规则优先，不是训练分类模型；当前 guardrail 是确定性规则，不是独立安全模型。编排层已升级为 LangGraph，后续可以继续扩展失败重试、人工审批节点和更复杂的多分支状态流。

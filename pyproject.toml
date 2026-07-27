@@ -12,9 +12,11 @@ dependencies = [
   "langgraph>=0.2",
   "langchain-core>=0.2",
   "httpx>=0.26",
+  "PyMySQL>=1.1",
 ]
 
 [project.optional-dependencies]
 web = ["fastapi", "uvicorn", "pydantic"]
 llm = ["openai", "requests", "langgraph", "langchain-core"]
+mysql = ["PyMySQL>=1.1"]
 dev = ["pytest>=8.0"]

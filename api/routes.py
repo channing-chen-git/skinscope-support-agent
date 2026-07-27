@@ -255,8 +255,8 @@ async def chat_with_voice(
 @router.get("/health")
 async def health_check():
     """健康检查 — 检测各组件状态"""
-    import sqlite3
     from config import config
+    from context.database import db
 
     # 检查 Ollama
     ollama_ok = False
@@ -269,20 +269,14 @@ async def health_check():
         pass
 
     # 检查数据库
-    db_ok = False
-    try:
-        conn = sqlite3.connect(config.database.db_path, timeout=3)
-        conn.execute("SELECT 1")
-        conn.close()
-        db_ok = True
-    except Exception:
-        pass
+    db_ok = db.healthcheck()
 
     status = "ok" if (ollama_ok and db_ok) else "degraded"
     return {
         "status": status,
         "ollama": ollama_ok,
         "database": db_ok,
+        "database_backend": db.backend,
         "vision_enabled": image_processor.enabled,
     }
 
