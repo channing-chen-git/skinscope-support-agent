@@ -108,7 +108,7 @@ class RetrievalResult:
 
 
 _index_cache: Dict[str, List[KnowledgeChunk]] = {}
-_milvus_ready = False
+_vector_store_cache: Dict[str, object] = {}
 
 
 def _tokenize(text: str) -> List[str]:
@@ -265,15 +265,16 @@ def _hash_embedding(tokens: List[str], dim: Optional[int] = None) -> List[float]
 
 
 class MilvusVectorStore:
-    """Optional Milvus vector backend for production-like RAG demos."""
+    """Optional Milvus vector backend for production-like RAG search."""
 
-    def __init__(self, chunks: List[KnowledgeChunk]):
+    def __init__(self, chunks: List[KnowledgeChunk], auto_upsert: bool = False):
         self.chunks = chunks
         self.collection = os.getenv("MILVUS_COLLECTION", "skinscope_knowledge")
         self.dim = _embedding_dim()
         self.client = self._connect()
         self._ensure_collection()
-        self._upsert_chunks()
+        if auto_upsert:
+            self.upsert_chunks()
 
     def search(self, query_tokens: List[str]) -> Dict[str, float]:
         query_vector = _hash_embedding(query_tokens, self.dim)
@@ -313,10 +314,10 @@ class MilvusVectorStore:
             consistency_level="Strong",
         )
 
-    def _upsert_chunks(self) -> None:
+    def upsert_chunks(self) -> int:
         data = [
             {
-                "id": abs(hash(chunk.chunk_id)) % (2**63),
+                "id": int(hashlib.md5(chunk.chunk_id.encode("utf-8")).hexdigest()[:15], 16),
                 "chunk_id": chunk.chunk_id,
                 "vector": _hash_embedding(chunk.tokens, self.dim),
             }
@@ -324,6 +325,54 @@ class MilvusVectorStore:
         ]
         if data:
             self.client.upsert(collection_name=self.collection, data=data)
+        return len(data)
+
+
+def _chunks_signature(chunks: List[KnowledgeChunk]) -> str:
+    digest = hashlib.md5()
+    for chunk in chunks:
+        digest.update(chunk.chunk_id.encode("utf-8"))
+        digest.update(str(len(chunk.text)).encode("utf-8"))
+    return digest.hexdigest()
+
+
+def _vector_store_cache_key(backend: str, chunks: List[KnowledgeChunk]) -> str:
+    if backend == "milvus":
+        collection = os.getenv("MILVUS_COLLECTION", "skinscope_knowledge")
+        uri = os.getenv("MILVUS_URI", "http://localhost:19530")
+        return f"milvus:{uri}:{collection}:{_embedding_dim()}:{_chunks_signature(chunks)}"
+    return f"local:{_chunks_signature(chunks)}"
+
+
+def _get_vector_store(chunks: List[KnowledgeChunk], backend: str):
+    key = _vector_store_cache_key(backend, chunks)
+    if key in _vector_store_cache:
+        return _vector_store_cache[key]
+    if backend == "milvus":
+        store = MilvusVectorStore(chunks, auto_upsert=False)
+    else:
+        store = LocalVectorStore(chunks)
+    _vector_store_cache[key] = store
+    return store
+
+
+def ingest_knowledge_to_milvus(knowledge_type: str = "all") -> Dict[str, object]:
+    """Offline ingestion entry point: chunk knowledge and upsert vectors to Milvus.
+
+    Online retrieval should call Milvus search only. This ingestion function is
+    intended for document upload/update jobs or a manual maintenance command.
+    """
+    chunks = build_index(knowledge_type)
+    store = MilvusVectorStore(chunks, auto_upsert=False)
+    upserted = store.upsert_chunks()
+    _vector_store_cache[_vector_store_cache_key("milvus", chunks)] = store
+    return {
+        "knowledge_type": knowledge_type,
+        "collection": store.collection,
+        "vector_dim": store.dim,
+        "chunk_count": len(chunks),
+        "upserted": upserted,
+    }
 
 
 def _vector_scores(chunks: List[KnowledgeChunk], query_tokens: List[str]) -> tuple[Dict[str, float], str]:
@@ -331,12 +380,12 @@ def _vector_scores(chunks: List[KnowledgeChunk], query_tokens: List[str]) -> tup
     require_milvus = os.getenv("RAG_REQUIRE_MILVUS", "false").lower() == "true"
     if backend == "milvus":
         try:
-            return MilvusVectorStore(chunks).search(query_tokens), "milvus"
+            return _get_vector_store(chunks, "milvus").search(query_tokens), "milvus"
         except Exception as exc:
             if require_milvus:
                 raise
             logger.warning(f"Milvus vector backend unavailable, fallback to local vector store: {exc}")
-    return LocalVectorStore(chunks).search(query_tokens), "local"
+    return _get_vector_store(chunks, "local").search(query_tokens), "local"
 
 
 def _retrieval_mode() -> str:
@@ -470,3 +519,4 @@ def retrieve_knowledge(query: str, knowledge_type: str = "all", top_k: int = 4) 
 
 def clear_retriever_cache():
     _index_cache.clear()
+    _vector_store_cache.clear()

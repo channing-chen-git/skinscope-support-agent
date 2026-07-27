@@ -56,7 +56,25 @@ MILVUS_URI=http://localhost:19530
 MILVUS_COLLECTION=skinscope_knowledge
 ```
 
-`hybrid` 是默认模式：BM25 保证关键词命中，向量检索补充语义召回。默认 `RAG_VECTOR_BACKEND=local`，无需外部服务即可运行；设置 `RAG_VECTOR_BACKEND=milvus` 后会使用 Milvus collection 存储和检索知识 chunk 向量。当前 demo 使用 deterministic hash embedding 保持本地可复现，生产环境可替换为 bge、text2vec 或 OpenAI embedding。
+`hybrid` 是默认模式：BM25 保证关键词命中，向量检索补充语义召回。默认 `RAG_VECTOR_BACKEND=local`，无需外部服务即可运行；设置 `RAG_VECTOR_BACKEND=milvus` 后，在线请求只连接 Milvus 做向量 search，不再在用户提问时重复 upsert 全量知识库。
+
+Milvus 生产化链路拆成两个阶段：
+
+```text
+离线 ingestion：
+文档上传/更新 -> 切块 -> embedding -> upsert 到 Milvus
+
+在线问答：
+用户提问 -> query embedding -> Milvus search -> Top-K chunk -> Prompt 注入 -> LLM 回答
+```
+
+离线入库命令：
+
+```bash
+RAG_VECTOR_BACKEND=milvus python tools/ingest_milvus.py all
+```
+
+当前 demo 使用 deterministic hash embedding 保持本地可复现，生产环境可替换为 bge、text2vec 或 OpenAI embedding。
 
 意图路由也采用 hybrid 设计：`IntentRouter` 先用关键词和正则处理人工、投诉、WiFi 故障、产品参数等高频明确问题；当规则没有命中、多个意图冲突或置信度不足时，再调用 `ClassifyAgent` 结合当前消息和历史上下文做 LLM 分类。这样兼顾低延迟、可解释性和复杂语义理解能力。
 
@@ -129,4 +147,4 @@ python tools/eval_agent_pipeline.py
 
 ## 诚实边界
 
-当前 RAG 使用本地向量检索适配层，不依赖外部向量数据库服务；当前路由是规则优先，不是训练分类模型；当前 guardrail 是确定性规则，不是独立安全模型。编排层已升级为 LangGraph，后续可以继续扩展失败重试、人工审批节点和更复杂的多分支状态流。
+当前 RAG 默认使用本地向量检索适配层，不依赖外部向量数据库服务；Milvus 后端已拆分离线 ingestion 和在线 search，但 demo embedding 仍是 deterministic hash embedding，生产环境应替换为真实 embedding 模型。当前路由是规则优先，不是训练分类模型；当前 guardrail 是确定性规则，不是独立安全模型。编排层已升级为 LangGraph，后续可以继续扩展失败重试、人工审批节点和更复杂的多分支状态流。
