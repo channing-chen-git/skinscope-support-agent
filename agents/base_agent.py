@@ -6,6 +6,7 @@ SkinScope 智能客服系统 - Agent 基类
 
 import re
 import json as json_module
+import time
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import List, Dict, Optional
@@ -135,21 +136,37 @@ class BaseAgent(ABC):
 
         messages = self._build_messages(user_msg, context, image_desc)
 
+        timeout = float(getattr(config.llm, "timeout", 60))
+        retries = max(0, int(getattr(config.llm, "retries", 2)))
+        last_error = None
         try:
-            response = self.client.chat.completions.create(
-                model=self.model_name,
-                messages=messages,
-                temperature=config.llm.temperature,
-                max_tokens=config.llm.max_tokens,
-                top_p=config.llm.top_p,
-                presence_penalty=config.llm.presence_penalty,
-                timeout=30,
-                extra_body={
-                    "top_k": config.llm.top_k,
-                    "repeat_penalty": config.llm.repeat_penalty,
-                    "think": False,
-                },
-            )
+            response = None
+            for attempt in range(retries + 1):
+                try:
+                    response = self.client.chat.completions.create(
+                        model=self.model_name,
+                        messages=messages,
+                        temperature=config.llm.temperature,
+                        max_tokens=config.llm.max_tokens,
+                        top_p=config.llm.top_p,
+                        presence_penalty=config.llm.presence_penalty,
+                        timeout=timeout,
+                        extra_body={
+                            "top_k": config.llm.top_k,
+                            "repeat_penalty": config.llm.repeat_penalty,
+                            "think": False,
+                        },
+                    )
+                    break
+                except Exception as e:
+                    last_error = e
+                    if attempt >= retries:
+                        raise
+                    logger.warning(f"LLM 调用失败，准备重试 {attempt + 1}/{retries}: {e}")
+                    time.sleep(1.5 * (attempt + 1))
+
+            if response is None:
+                raise RuntimeError(f"LLM request failed: {last_error}")
             reply = response.choices[0].message.content
 
             if not reply:

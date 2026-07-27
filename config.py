@@ -56,6 +56,8 @@ class LLMConfig:
 
     # 思考模式
     enable_thinking: bool = os.getenv("LLM_ENABLE_THINKING", "false").lower() == "true"
+    timeout: float = float(os.getenv("LLM_TIMEOUT", "60"))
+    retries: int = int(os.getenv("LLM_RETRIES", "2"))
 
 
 @dataclass
