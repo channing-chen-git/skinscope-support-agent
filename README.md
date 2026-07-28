@@ -11,7 +11,7 @@
 - Hybrid 意图路由：规则优先处理高频明确意图，低置信度或多意图冲突时调用 LLM ClassifyAgent 兜底。
 - LangGraph 工作流：将 session 加载、意图识别、回复生成、人工接管策略、上下文持久化拆成显式节点。
 - 多 Agent 协作：RouterAgent 负责意图路由，ProductAgent / ServiceAgent / DefaultAgent 负责领域回复，ResponseGuardAgent 负责安全检查，HumanHandoffAgent 负责人工接管。
-- Hybrid RAG：基于知识库 chunk 的 BM25 + LocalVectorStore/Milvus 向量检索混合召回，返回 source、chunk_id、score、score_details、confidence、retrieval_mode、vector_backend。
+- Hybrid RAG + Rerank：BM25 与 LocalVectorStore/Milvus 先做多路召回，再用 reranker 精排候选 chunk，最终只将 Top-K evidence 注入 Prompt；trace 返回 source、chunk_id、score、score_details、confidence、retrieval_mode、vector_backend、rerank_enabled。
 - ResponseGuard：付款风险、医学越界、来源泄露、低置信度澄清和人工接管建议。
 - AgentTrace：记录 trace_id、路由、检索、guardrail 和耗时指标。
 - 多入口：FastAPI、Web 页面、SSE 流式响应、图像/语音接口预留、企业微信接入。
@@ -39,6 +39,9 @@ User Message
 RouterAgent
     -> ProductAgent / ServiceAgent / DefaultAgent
     -> RAG Retriever: bm25 | vector | hybrid
+        -> recall: BM25 Top-N + Vector Top-N
+        -> rerank: precision ordering, with weighted hybrid fallback
+        -> final Top-K evidence
     -> LLM response generation
     -> ResponseGuardAgent
     -> HumanHandoffAgent when risk or manual intent is detected
@@ -49,6 +52,8 @@ RAG 检索模式可通过环境变量切换：
 ```bash
 RETRIEVAL_MODE=hybrid
 TOP_K_RESULTS=3
+RAG_RECALL_TOP_K=20
+RAG_ENABLE_RERANK=true
 ENABLE_LLM_INTENT_ROUTER=true
 RAG_VECTOR_BACKEND=local
 # RAG_VECTOR_BACKEND=milvus
@@ -56,7 +61,7 @@ MILVUS_URI=http://localhost:19530
 MILVUS_COLLECTION=skinscope_knowledge
 ```
 
-`hybrid` 是默认模式：BM25 保证关键词命中，向量检索补充语义召回。默认 `RAG_VECTOR_BACKEND=local`，无需外部服务即可运行；设置 `RAG_VECTOR_BACKEND=milvus` 后，在线请求只连接 Milvus 做向量 search，不再在用户提问时重复 upsert 全量知识库。
+`hybrid` 是默认模式：BM25 保证关键词命中，向量检索补充语义召回。`RAG_RECALL_TOP_K` 控制中间候选召回数量，`TOP_K_RESULTS` 控制最终注入 Prompt 的 evidence 数量。默认开启本地 deterministic reranker；如果设置 `RAG_ENABLE_RERANK=false`，系统会回退到原 weighted hybrid 融合分数。默认 `RAG_VECTOR_BACKEND=local`，无需外部服务即可运行；设置 `RAG_VECTOR_BACKEND=milvus` 后，在线请求只连接 Milvus 做向量 search，不再在用户提问时重复 upsert 全量知识库。
 
 Milvus 生产化链路拆成两个阶段：
 
@@ -65,7 +70,7 @@ Milvus 生产化链路拆成两个阶段：
 文档上传/更新 -> 切块 -> embedding -> upsert 到 Milvus
 
 在线问答：
-用户提问 -> query embedding -> Milvus search -> Top-K chunk -> Prompt 注入 -> LLM 回答
+用户提问 -> query embedding -> BM25/Vector recall -> rerank -> Top-K chunk -> Prompt 注入 -> LLM 回答
 ```
 
 离线入库命令：

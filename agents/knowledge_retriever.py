@@ -45,6 +45,8 @@ QUERY_EXPANSIONS = {
     "连接": ["配网", "联网", "蓝牙", "网络"],
     "配网": ["连接", "联网", "wifi", "网络"],
     "报告": ["检测报告", "生成报告", "评分", "分析结果"],
+    "维度": ["分析维度", "检测维度", "暗沉", "毛孔", "泛红", "色斑", "水分", "皱纹", "出油"],
+    "皮肤维度": ["分析维度", "检测维度", "暗沉", "毛孔", "泛红", "色斑", "水分", "皱纹", "出油"],
     "账号": ["登录", "验证码", "开通", "账户"],
     "登录": ["账号", "验证码", "账户"],
     "充电": ["续航", "电量", "充电时间"],
@@ -81,6 +83,8 @@ class RetrievalResult:
     chunks: List[RetrievedChunk]
     retrieval_mode: str = "hybrid"
     vector_backend: str = "local"
+    rerank_enabled: bool = False
+    candidate_count: int = 0
 
     def to_prompt(self) -> str:
         parts = []
@@ -182,7 +186,7 @@ def build_index(knowledge_type: str = "all") -> List[KnowledgeChunk]:
         if not rel_path.parts or rel_path.parts[0] not in allowed_dirs:
             continue
         try:
-            content = file_path.read_text(encoding="utf-8").strip()
+            content = file_path.read_text(encoding="utf-8-sig").strip()
         except Exception as exc:
             logger.error(f"读取知识文件失败 {file_path}: {exc}")
             continue
@@ -396,6 +400,15 @@ def _retrieval_mode() -> str:
     return mode
 
 
+def _rerank_enabled() -> bool:
+    return os.getenv("RAG_ENABLE_RERANK", "true").lower() == "true"
+
+
+def _recall_top_k(top_k: int) -> int:
+    configured = int(os.getenv("RAG_RECALL_TOP_K", "20"))
+    return max(top_k, configured)
+
+
 def _bm25_scores(chunks: List[KnowledgeChunk], query_tokens: List[str]) -> Dict[str, float]:
     query_counter = Counter(query_tokens)
     doc_freq = Counter()
@@ -438,6 +451,47 @@ def _normalize(scores: Dict[str, float]) -> Dict[str, float]:
     return {key: value / max_score for key, value in scores.items()}
 
 
+def _rerank_score(
+    query: str,
+    query_tokens: List[str],
+    chunk: KnowledgeChunk,
+    bm25_norm: Dict[str, float],
+    vector_scores: Dict[str, float],
+) -> float:
+    """Local demo reranker for candidate precision.
+
+    Production can replace this deterministic scorer with a cross-encoder or
+    hosted rerank API. The important architecture is recall first, rerank second.
+    """
+    meaningful_tokens = [
+        token
+        for token in dict.fromkeys(query_tokens)
+        if len(token) >= 2 and token not in GENERIC_QUERY_TERMS
+    ]
+    chunk_token_set = set(chunk.tokens)
+    if meaningful_tokens:
+        matched = [token for token in meaningful_tokens if token in chunk_token_set or token in chunk.text.lower()]
+        coverage = len(matched) / len(meaningful_tokens)
+    else:
+        matched = []
+        coverage = 0.0
+
+    lowered_chunk = chunk.text.lower()
+    lowered_query = query.lower()
+    phrase_hits = sum(1 for token in meaningful_tokens if token in lowered_chunk)
+    exact_query_hit = 1.0 if len(lowered_query) >= 4 and lowered_query in lowered_chunk else 0.0
+    phrase_score = min(1.0, phrase_hits / max(len(meaningful_tokens), 1) + exact_query_hit)
+    lexical_density = len(matched) / max(len(set(chunk.tokens)), 1)
+
+    return (
+        0.40 * coverage
+        + 0.25 * phrase_score
+        + 0.15 * min(1.0, lexical_density * 8)
+        + 0.10 * bm25_norm.get(chunk.chunk_id, 0.0)
+        + 0.10 * vector_scores.get(chunk.chunk_id, 0.0)
+    )
+
+
 def retrieve_knowledge_detailed(query: str, knowledge_type: str = "all", top_k: int = 4) -> RetrievalResult:
     chunks = build_index(knowledge_type)
     mode = _retrieval_mode()
@@ -461,6 +515,8 @@ def retrieve_knowledge_detailed(query: str, knowledge_type: str = "all", top_k: 
     bm25_scores = _bm25_scores(chunks, query_tokens)
     bm25_norm = _normalize(bm25_scores)
     vector_scores, vector_backend = _vector_scores(chunks, query_tokens)
+    rerank_enabled = mode == "hybrid" and _rerank_enabled()
+    recall_top_k = _recall_top_k(top_k)
 
     if mode == "bm25":
         combined_scores = bm25_scores
@@ -479,11 +535,29 @@ def retrieve_knowledge_detailed(query: str, knowledge_type: str = "all", top_k: 
         confidence_scale = 1.0
 
     chunk_by_id = {chunk.chunk_id: chunk for chunk in chunks}
-    scored = [
-        (score, chunk_by_id[chunk_id])
-        for chunk_id, score in combined_scores.items()
-        if chunk_id in chunk_by_id
-    ]
+    if rerank_enabled:
+        bm25_candidates = sorted(bm25_scores.items(), key=lambda item: item[1], reverse=True)[:recall_top_k]
+        vector_candidates = sorted(vector_scores.items(), key=lambda item: item[1], reverse=True)[:recall_top_k]
+        candidate_ids = {
+            chunk_id
+            for chunk_id, _ in bm25_candidates + vector_candidates
+            if chunk_id in chunk_by_id
+        }
+        scored = [
+            (
+                _rerank_score(query, query_tokens, chunk_by_id[chunk_id], bm25_norm, vector_scores),
+                chunk_by_id[chunk_id],
+            )
+            for chunk_id in candidate_ids
+        ]
+        scored = [(score, chunk) for score, chunk in scored if score > 0]
+        confidence_scale = 1.0
+    else:
+        scored = [
+            (score, chunk_by_id[chunk_id])
+            for chunk_id, score in combined_scores.items()
+            if chunk_id in chunk_by_id
+        ]
 
     scored.sort(key=lambda item: item[0], reverse=True)
     if scored:
@@ -504,13 +578,25 @@ def retrieve_knowledge_detailed(query: str, knowledge_type: str = "all", top_k: 
                 "bm25": bm25_scores.get(chunk.chunk_id, 0.0),
                 "bm25_norm": bm25_norm.get(chunk.chunk_id, 0.0),
                 "vector": vector_scores.get(chunk.chunk_id, 0.0),
+                "rerank": _rerank_score(query, query_tokens, chunk, bm25_norm, vector_scores)
+                if rerank_enabled else 0.0,
                 "final": float(score),
             },
         )
         for score, chunk in selected_pairs
     ]
     confidence = min(1.0, best_score / confidence_scale) if best_score > 0 else 0.0
-    return RetrievalResult(query, knowledge_type, top_k, confidence, selected, mode, vector_backend)
+    return RetrievalResult(
+        query,
+        knowledge_type,
+        top_k,
+        confidence,
+        selected,
+        mode,
+        vector_backend,
+        rerank_enabled,
+        len(scored),
+    )
 
 
 def retrieve_knowledge(query: str, knowledge_type: str = "all", top_k: int = 4) -> str:

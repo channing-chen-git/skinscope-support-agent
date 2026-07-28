@@ -94,7 +94,9 @@ class KnowledgeConfig:
     knowledge_dir: str = os.getenv("KNOWLEDGE_DIR", str(BASE_DIR / "knowledge"))
     max_context_length: int = int(os.getenv("MAX_CONTEXT_LENGTH", "4096"))
     top_k: int = int(os.getenv("TOP_K_RESULTS", "3"))
+    recall_top_k: int = int(os.getenv("RAG_RECALL_TOP_K", "20"))
     retrieval_mode: str = os.getenv("RETRIEVAL_MODE", "hybrid")
+    enable_rerank: bool = os.getenv("RAG_ENABLE_RERANK", "true").lower() == "true"
     enabled: bool = os.getenv("ENABLE_RAG", "true").lower() == "true"
 
 
