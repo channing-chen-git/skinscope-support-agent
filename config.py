@@ -101,6 +101,17 @@ class KnowledgeConfig:
 
 
 @dataclass
+class ContextConfig:
+    """多轮对话上下文压缩配置"""
+    enable_compression: bool = os.getenv("ENABLE_CONTEXT_COMPRESSION", "true").lower() == "true"
+    recent_messages: int = int(os.getenv("CONTEXT_RECENT_MESSAGES", "8"))
+    compression_trigger_messages: int = int(os.getenv("CONTEXT_COMPRESSION_TRIGGER_MESSAGES", "12"))
+    summary_max_chars: int = int(os.getenv("CONTEXT_SUMMARY_MAX_CHARS", "900"))
+    max_context_chars: int = int(os.getenv("CONTEXT_MAX_CHARS", "4000"))
+    enable_structured_memory: bool = os.getenv("ENABLE_STRUCTURED_MEMORY", "true").lower() == "true"
+
+
+@dataclass
 class ServerConfig:
     """服务器配置"""
     host: str = os.getenv("HOST", "0.0.0.0")
@@ -124,6 +135,7 @@ class AppConfig:
     vision: VisionConfig = field(default_factory=VisionConfig)
     database: DatabaseConfig = field(default_factory=DatabaseConfig)
     knowledge: KnowledgeConfig = field(default_factory=KnowledgeConfig)
+    context: ContextConfig = field(default_factory=ContextConfig)
     server: ServerConfig = field(default_factory=ServerConfig)
     wecom: WeComConfig = field(default_factory=WeComConfig)
     enable_manual_mode: bool = os.getenv("ENABLE_MANUAL_MODE", "true").lower() == "true"

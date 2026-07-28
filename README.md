@@ -12,6 +12,7 @@
 - LangGraph 工作流：将 session 加载、意图识别、回复生成、人工接管策略、上下文持久化拆成显式节点。
 - 多 Agent 协作：RouterAgent 负责意图路由，ProductAgent / ServiceAgent / DefaultAgent 负责领域回复，ResponseGuardAgent 负责安全检查，HumanHandoffAgent 负责人工接管。
 - Hybrid RAG + Rerank：BM25 与 LocalVectorStore/Milvus 先做多路召回，再用 reranker 精排候选 chunk，最终只将 Top-K evidence 注入 Prompt；trace 返回 source、chunk_id、score、score_details、confidence、retrieval_mode、vector_backend、rerank_enabled。
+- Context compression：长会话使用 rolling summary、structured_state 和 recent turns 组合上下文，控制 token 成本并保留关键客服事实。
 - ResponseGuard：付款风险、医学越界、来源泄露、低置信度澄清和人工接管建议。
 - AgentTrace：记录 trace_id、路由、检索、guardrail 和耗时指标。
 - 多入口：FastAPI、Web 页面、SSE 流式响应、图像/语音接口预留、企业微信接入。
@@ -126,6 +127,31 @@ DATABASE_URL=mysql+pymysql://user:password@localhost:3306/skinscope_agent
 ```
 
 代码中的 `context/database.py` 封装了 SQLite/MySQL 的连接差异，`ChatContextManager`、健康检查、后台统计和对话挖掘工具都通过同一个数据库入口访问会话数据。
+
+### 上下文压缩：summary + structured memory + recent turns
+
+多轮客服会话不会把全部历史直接塞进 Prompt。`ChatContextManager` 会在会话超过阈值后维护 `session_memory`：
+
+```text
+长历史消息 -> rolling summary
+关键业务事实 -> structured_state
+最近对话 -> recent N messages
+
+Prompt context = 历史摘要 + 结构化记忆 + 最近几轮原文 + RAG evidence
+```
+
+默认配置：
+
+```bash
+ENABLE_CONTEXT_COMPRESSION=true
+CONTEXT_RECENT_MESSAGES=8
+CONTEXT_COMPRESSION_TRIGGER_MESSAGES=12
+CONTEXT_SUMMARY_MAX_CHARS=900
+CONTEXT_MAX_CHARS=4000
+ENABLE_STRUCTURED_MEMORY=true
+```
+
+结构化记忆会抽取设备连接、报告、账号、充电等问题类型，以及已尝试步骤、指示灯状态、网络提示、人工接管信号等字段。Trace 中会记录 `context` 元信息，便于确认本轮回答使用了滑动窗口、摘要和结构化状态，而不是简单截断全部历史。
 
 安装依赖并启动：
 

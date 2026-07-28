@@ -28,6 +28,7 @@ class AgentTrace:
     intent: str = ""
     agent_name: str = ""
     route: Dict[str, Any] = field(default_factory=dict)
+    context: Dict[str, Any] = field(default_factory=dict)
     retrieval: Dict[str, Any] = field(default_factory=dict)
     guardrail: Dict[str, Any] = field(default_factory=dict)
     latency_ms: Dict[str, int] = field(default_factory=dict)
@@ -49,6 +50,9 @@ class AgentTrace:
 
     def mark_retrieval(self, retrieval_meta: Optional[Dict[str, Any]]):
         self.retrieval = retrieval_meta or {}
+
+    def mark_context(self, context_meta: Optional[Dict[str, Any]]):
+        self.context = context_meta or {}
 
     def mark_guardrail(self, guardrail_meta: Optional[Dict[str, Any]]):
         self.guardrail = guardrail_meta or {}

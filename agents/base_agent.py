@@ -278,13 +278,14 @@ class BaseAgent(ABC):
     ) -> List[Dict]:
         """构建消息列表 — 知识库全量注入"""
 
-        # 按消息边界截断过长的上下文（避免切断句子中间）
-        if len(context) > 4000:
+        # ContextManager already compresses long sessions; this is a final prompt-size guard.
+        max_context_chars = max(1000, getattr(config.context, "max_context_chars", 4000))
+        if len(context) > max_context_chars:
             lines = context.split("\n")
             truncated = []
             total = 0
             for line in reversed(lines):
-                if total + len(line) + 1 > 4000:
+                if total + len(line) + 1 > max_context_chars:
                     break
                 truncated.append(line)
                 total += len(line) + 1

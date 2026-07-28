@@ -30,6 +30,7 @@ class WorkflowState(TypedDict, total=False):
     user_name: str
     message: str
     context_text: str
+    context_meta: Dict[str, Any]
     session: Dict[str, Any]
     trace: AgentTrace
     route_result: Dict[str, Any]
@@ -193,11 +194,16 @@ class SkinScopeSupportGraph:
             user_name=state["user_name"],
         )
         context_text = self.context_manager.get_context(state["session_id"])
+        context_meta = {}
+        if hasattr(self.context_manager, "get_context_metadata"):
+            context_meta = self.context_manager.get_context_metadata(state["session_id"])
+        trace.mark_context(context_meta)
         return {
             **state,
             "trace": trace,
             "session": session,
             "context_text": context_text,
+            "context_meta": context_meta,
             "route_started_at": started_at,
         }
 
@@ -220,6 +226,7 @@ class SkinScopeSupportGraph:
             "runtime": {
                 **self.runtime_info(),
                 "route_strategy": route_result["route_meta"].get("strategy"),
+                "context": state.get("context_meta", {}),
             },
         }
 
