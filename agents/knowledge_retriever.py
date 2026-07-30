@@ -62,6 +62,8 @@ class KnowledgeChunk:
     knowledge_type: str
     text: str
     tokens: List[str]
+    title: str = ""
+    parent_id: str = ""
 
 
 @dataclass
@@ -72,6 +74,8 @@ class RetrievedChunk:
     score: float
     text: str
     score_details: Dict[str, float] = field(default_factory=dict)
+    title: str = ""
+    parent_id: str = ""
 
 
 @dataclass
@@ -85,11 +89,15 @@ class RetrievalResult:
     vector_backend: str = "local"
     rerank_enabled: bool = False
     candidate_count: int = 0
+    query_variants: List[str] = field(default_factory=list)
+    recall_top_k: int = 0
+    anti_miss_enabled: bool = False
 
     def to_prompt(self) -> str:
         parts = []
         for chunk in self.chunks:
-            parts.append(f"[source: {chunk.source} score={chunk.score:.4f}]\n{chunk.text}")
+            title = f" title={chunk.title}" if chunk.title else ""
+            parts.append(f"[source: {chunk.source}{title} score={chunk.score:.4f}]\n{chunk.text}")
         return "\n\n".join(parts)
 
     def to_trace(self) -> Dict:
@@ -99,6 +107,8 @@ class RetrievalResult:
                 "chunk_id": c.chunk_id,
                 "source": c.source,
                 "knowledge_type": c.knowledge_type,
+                "title": c.title,
+                "parent_id": c.parent_id,
                 "score": round(c.score, 4),
                 "score_details": {
                     key: round(value, 4)
@@ -137,6 +147,53 @@ def _expand_query_tokens(query: str, tokens: List[str]) -> List[str]:
     return expanded
 
 
+def _multi_query_enabled() -> bool:
+    return os.getenv("RAG_ENABLE_MULTI_QUERY", "true").lower() == "true"
+
+
+def _max_query_variants() -> int:
+    return max(1, int(os.getenv("RAG_MAX_QUERY_VARIANTS", "4")))
+
+
+def _query_variants(query: str) -> List[str]:
+    variants = [query.strip()]
+    lowered = query.lower()
+    expanded_terms = []
+    for key, values in QUERY_EXPANSIONS.items():
+        if key in lowered:
+            expanded_terms.extend(values[:4])
+    if expanded_terms:
+        variants.append(f"{query} {' '.join(dict.fromkeys(expanded_terms))}")
+
+    intent_hints = []
+    if any(word in lowered for word in ["wifi", "wi-fi", "连接", "配网", "联网"]):
+        intent_hints.append("设备连接失败 蓝牙 指示灯 WiFi名称 密码 2.4G")
+    if any(word in query for word in ["报告", "评分", "档案"]):
+        intent_hints.append("报告生成失败 报告打不开 评分 历史报告")
+    if any(word in query for word in ["账号", "登录", "验证码"]):
+        intent_hints.append("账号登录 验证码 设备ID 开通")
+    if any(word in query for word in ["维度", "检测", "皮肤"]):
+        intent_hints.append("分析维度 检测维度 暗沉 毛孔 泛红 色斑 水分 皱纹 出油")
+    variants.extend(f"{query} {hint}" for hint in intent_hints)
+
+    stripped_tokens = [
+        token
+        for token in _tokenize(query)
+        if len(token) >= 2 and token not in GENERIC_QUERY_TERMS
+    ]
+    if stripped_tokens:
+        variants.append(" ".join(dict.fromkeys(stripped_tokens)))
+
+    deduped = []
+    seen = set()
+    for variant in variants:
+        normalized = re.sub(r"\s+", " ", variant).strip()
+        if normalized and normalized not in seen:
+            deduped.append(normalized)
+            seen.add(normalized)
+    return deduped[:_max_query_variants()]
+
+
 def _type_dirs(knowledge_type: str) -> List[str]:
     mapping = {
         "product": ["products"],
@@ -146,25 +203,42 @@ def _type_dirs(knowledge_type: str) -> List[str]:
     return mapping.get(knowledge_type, mapping["all"])
 
 
-def _split_content(content: str, max_chars: int = 700) -> List[str]:
+def _chunk_max_chars() -> int:
+    return int(os.getenv("RAG_CHUNK_MAX_CHARS", "700"))
+
+
+def _chunk_overlap_chars() -> int:
+    return int(os.getenv("RAG_CHUNK_OVERLAP_CHARS", "120"))
+
+
+def _split_content(content: str, max_chars: Optional[int] = None) -> List[Dict[str, str]]:
+    max_chars = max_chars or _chunk_max_chars()
+    overlap = max(0, min(_chunk_overlap_chars(), max_chars // 3))
     blocks = [b.strip() for b in re.split(r"\n\s*\n|(?=^#{1,3}\s)", content, flags=re.MULTILINE) if b.strip()]
-    chunks = []
+    chunks: List[Dict[str, str]] = []
+    current_title = ""
     for block in blocks:
+        heading_match = re.match(r"^(#{1,3})\s+(.+)", block)
+        if heading_match:
+            current_title = heading_match.group(2).strip()
+
         if len(block) <= max_chars:
-            chunks.append(block)
+            chunks.append({"text": block, "title": current_title})
             continue
         lines = block.splitlines()
         current = []
         total = 0
         for line in lines:
             if total + len(line) > max_chars and current:
-                chunks.append("\n".join(current).strip())
-                current = []
-                total = 0
+                chunk_text = "\n".join(current).strip()
+                chunks.append({"text": chunk_text, "title": current_title})
+                tail = chunk_text[-overlap:] if overlap else ""
+                current = [tail] if tail else []
+                total = len(tail)
             current.append(line)
             total += len(line)
         if current:
-            chunks.append("\n".join(current).strip())
+            chunks.append({"text": "\n".join(current).strip(), "title": current_title})
     return chunks
 
 
@@ -190,13 +264,18 @@ def build_index(knowledge_type: str = "all") -> List[KnowledgeChunk]:
         except Exception as exc:
             logger.error(f"读取知识文件失败 {file_path}: {exc}")
             continue
-        for idx, text in enumerate(_split_content(content)):
+        for idx, chunk_payload in enumerate(_split_content(content)):
+            text = chunk_payload["text"]
+            title = chunk_payload.get("title", "")
+            indexed_text = f"{title}\n{text}" if title and title not in text[:80] else text
             chunks.append(KnowledgeChunk(
                 chunk_id=f"{rel_path.as_posix()}#{idx}",
                 source=rel_path.as_posix(),
                 knowledge_type=rel_path.parts[0],
                 text=text,
-                tokens=_tokenize(text),
+                tokens=_tokenize(indexed_text),
+                title=title,
+                parent_id=rel_path.as_posix(),
             ))
 
     _index_cache[knowledge_type] = chunks
@@ -451,6 +530,26 @@ def _normalize(scores: Dict[str, float]) -> Dict[str, float]:
     return {key: value / max_score for key, value in scores.items()}
 
 
+def _merge_score_maps(score_maps: List[Dict[str, float]]) -> Dict[str, float]:
+    merged: Dict[str, float] = {}
+    for scores in score_maps:
+        for chunk_id, score in scores.items():
+            merged[chunk_id] = max(merged.get(chunk_id, 0.0), score)
+    return merged
+
+
+def _variant_hits(
+    variants: List[str],
+    score_maps: List[Dict[str, float]],
+    chunk_id: str,
+) -> List[str]:
+    return [
+        variant
+        for variant, scores in zip(variants, score_maps)
+        if scores.get(chunk_id, 0.0) > 0
+    ]
+
+
 def _rerank_score(
     query: str,
     query_tokens: List[str],
@@ -498,7 +597,12 @@ def retrieve_knowledge_detailed(query: str, knowledge_type: str = "all", top_k: 
     if not chunks:
         return RetrievalResult(query, knowledge_type, top_k, 0.0, [], mode)
 
-    query_tokens = _expand_query_tokens(query, _tokenize(query))
+    variants = _query_variants(query) if _multi_query_enabled() else [query]
+    query_tokens_by_variant = [
+        _expand_query_tokens(variant, _tokenize(variant))
+        for variant in variants
+    ]
+    query_tokens = list(dict.fromkeys(token for tokens in query_tokens_by_variant for token in tokens))
     if not query_tokens:
         selected = [
             RetrievedChunk(
@@ -510,11 +614,27 @@ def retrieve_knowledge_detailed(query: str, knowledge_type: str = "all", top_k: 
             )
             for chunk in chunks[:top_k]
         ]
-        return RetrievalResult(query, knowledge_type, top_k, 0.0, selected, mode)
+        return RetrievalResult(
+            query,
+            knowledge_type,
+            top_k,
+            0.0,
+            selected,
+            mode,
+            query_variants=variants,
+            anti_miss_enabled=_multi_query_enabled(),
+        )
 
-    bm25_scores = _bm25_scores(chunks, query_tokens)
+    bm25_score_maps = [_bm25_scores(chunks, tokens) for tokens in query_tokens_by_variant]
+    bm25_scores = _merge_score_maps(bm25_score_maps)
     bm25_norm = _normalize(bm25_scores)
-    vector_scores, vector_backend = _vector_scores(chunks, query_tokens)
+    vector_score_maps = []
+    vector_backend = "local"
+    for tokens in query_tokens_by_variant:
+        scores, backend = _vector_scores(chunks, tokens)
+        vector_backend = backend
+        vector_score_maps.append(scores)
+    vector_scores = _merge_score_maps(vector_score_maps)
     rerank_enabled = mode == "hybrid" and _rerank_enabled()
     recall_top_k = _recall_top_k(top_k)
 
@@ -582,9 +702,14 @@ def retrieve_knowledge_detailed(query: str, knowledge_type: str = "all", top_k: 
                 if rerank_enabled else 0.0,
                 "final": float(score),
             },
+            title=chunk.title,
+            parent_id=chunk.parent_id,
         )
         for score, chunk in selected_pairs
     ]
+    for retrieved in selected:
+        retrieved.score_details["bm25_query_hits"] = float(len(_variant_hits(variants, bm25_score_maps, retrieved.chunk_id)))
+        retrieved.score_details["vector_query_hits"] = float(len(_variant_hits(variants, vector_score_maps, retrieved.chunk_id)))
     confidence = min(1.0, best_score / confidence_scale) if best_score > 0 else 0.0
     return RetrievalResult(
         query,
@@ -596,6 +721,9 @@ def retrieve_knowledge_detailed(query: str, knowledge_type: str = "all", top_k: 
         vector_backend,
         rerank_enabled,
         len(scored),
+        variants,
+        recall_top_k,
+        _multi_query_enabled(),
     )
 
 

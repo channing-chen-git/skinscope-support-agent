@@ -11,7 +11,7 @@
 - Hybrid 意图路由：规则优先处理高频明确意图，低置信度或多意图冲突时调用 LLM ClassifyAgent 兜底。
 - LangGraph 工作流：将 session 加载、意图识别、回复生成、人工接管策略、上下文持久化拆成显式节点。
 - 多 Agent 协作：RouterAgent 负责意图路由，ProductAgent / ServiceAgent / DefaultAgent 负责领域回复，ResponseGuardAgent 负责安全检查，HumanHandoffAgent 负责人工接管。
-- Hybrid RAG + Rerank：BM25 与 LocalVectorStore/Milvus 先做多路召回，再用 reranker 精排候选 chunk，最终只将 Top-K evidence 注入 Prompt；trace 返回 source、chunk_id、score、score_details、confidence、retrieval_mode、vector_backend、rerank_enabled。
+- Anti-miss Hybrid RAG：query rewrite / multi-query 扩大召回，BM25 与 LocalVectorStore/Milvus 多路召回候选 chunk，再用 reranker 精排；切块保留章节标题与 overlap，最终只将 Top-K evidence 注入 Prompt。
 - Context compression：长会话使用 rolling summary、structured_state 和 recent turns 组合上下文，控制 token 成本并保留关键客服事实。
 - ResponseGuard：付款风险、医学越界、来源泄露、低置信度澄清和人工接管建议。
 - AgentTrace：记录 trace_id、路由、检索、guardrail 和耗时指标。
@@ -40,6 +40,7 @@ User Message
 RouterAgent
     -> ProductAgent / ServiceAgent / DefaultAgent
     -> RAG Retriever: bm25 | vector | hybrid
+        -> query rewrite / multi-query variants
         -> recall: BM25 Top-N + Vector Top-N
         -> rerank: precision ordering, with weighted hybrid fallback
         -> final Top-K evidence
@@ -55,6 +56,10 @@ RETRIEVAL_MODE=hybrid
 TOP_K_RESULTS=3
 RAG_RECALL_TOP_K=20
 RAG_ENABLE_RERANK=true
+RAG_ENABLE_MULTI_QUERY=true
+RAG_MAX_QUERY_VARIANTS=4
+RAG_CHUNK_MAX_CHARS=700
+RAG_CHUNK_OVERLAP_CHARS=120
 ENABLE_LLM_INTENT_ROUTER=true
 RAG_VECTOR_BACKEND=local
 # RAG_VECTOR_BACKEND=milvus
@@ -62,7 +67,7 @@ MILVUS_URI=http://localhost:19530
 MILVUS_COLLECTION=skinscope_knowledge
 ```
 
-`hybrid` 是默认模式：BM25 保证关键词命中，向量检索补充语义召回。`RAG_RECALL_TOP_K` 控制中间候选召回数量，`TOP_K_RESULTS` 控制最终注入 Prompt 的 evidence 数量。默认开启本地 deterministic reranker；如果设置 `RAG_ENABLE_RERANK=false`，系统会回退到原 weighted hybrid 融合分数。默认 `RAG_VECTOR_BACKEND=local`，无需外部服务即可运行；设置 `RAG_VECTOR_BACKEND=milvus` 后，在线请求只连接 Milvus 做向量 search，不再在用户提问时重复 upsert 全量知识库。
+`hybrid` 是默认模式：BM25 保证关键词命中，向量检索补充语义召回。`RAG_ENABLE_MULTI_QUERY=true` 时，系统会为用户问题生成多个确定性 query variants，覆盖同义表达、故障术语和领域词；`RAG_RECALL_TOP_K` 控制中间候选召回数量，`TOP_K_RESULTS` 控制最终注入 Prompt 的 evidence 数量。默认开启本地 deterministic reranker；如果设置 `RAG_ENABLE_RERANK=false`，系统会回退到原 weighted hybrid 融合分数。默认 `RAG_VECTOR_BACKEND=local`，无需外部服务即可运行；设置 `RAG_VECTOR_BACKEND=milvus` 后，在线请求只连接 Milvus 做向量 search，不再在用户提问时重复 upsert 全量知识库。
 
 Milvus 生产化链路拆成两个阶段：
 
@@ -71,10 +76,10 @@ Milvus 生产化链路拆成两个阶段：
 文档上传/更新 -> 切块 -> embedding -> upsert 到 Milvus
 
 在线问答：
-用户提问 -> query embedding -> BM25/Vector recall -> rerank -> Top-K chunk -> Prompt 注入 -> LLM 回答
+用户提问 -> query rewrite/multi-query -> BM25/Vector recall -> rerank -> Top-K chunk -> Prompt 注入 -> LLM 回答
 ```
 
-离线入库命令：
+切块阶段会保留章节标题并添加 overlap，降低答案跨段落时被切断导致的漏召回风险。离线入库命令：
 
 ```bash
 RAG_VECTOR_BACKEND=milvus python tools/ingest_milvus.py all
